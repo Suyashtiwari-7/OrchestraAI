@@ -44,9 +44,18 @@ class ProactiveEngine:
         router: Optional[ModelRouter] = None,
         on_voice_alert: Optional[Callable[[str], None]] = None,
         on_notification_alert: Optional[Callable[[Dict[str, Any]], None]] = None,
+        db: Optional[Any] = None,
     ):
         self.router = router
-        self.vip_filter = VIPFilter(router=router)
+        self.db = db
+        if self.db is None:
+            try:
+                from ..memory.database import MemoryDatabase
+                self.db = MemoryDatabase()
+            except Exception:
+                self.db = None
+
+        self.vip_filter = VIPFilter(router=router, db=self.db)
         self.listener = NotificationListener(on_notification=self._handle_incoming_notification)
 
         self.on_voice_alert = on_voice_alert
@@ -56,6 +65,25 @@ class ProactiveEngine:
         self._running = False
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
+
+        # Load pending reminders from persistent storage
+        if self.db:
+            try:
+                stored = self.db.get_reminders(include_fired=False)
+                for s in stored:
+                    self._reminders.append(ScheduledReminder(
+                        id=s["id"],
+                        title=s["title"],
+                        target_timestamp=s["target_timestamp"],
+                        message=s["message"],
+                        spoken_text=s["spoken_text"],
+                        source_event=s.get("source_event"),
+                        fired=s.get("fired", False),
+                    ))
+                if stored:
+                    logger.info(f"[Assistant] Loaded {len(stored)} pending reminders from SQLite memory.")
+            except Exception as e:
+                logger.debug(f"[Assistant] Error loading reminders from DB: {e}")
 
     def start(self):
         """Start the proactive assistant and reminder loop."""
@@ -149,9 +177,22 @@ class ProactiveEngine:
             logger.debug(f"[Assistant] Could not parse event date for advance reminder: {e}")
 
     def schedule_reminder(self, reminder: ScheduledReminder):
-        """Add a reminder to the schedule."""
+        """Add a reminder to the schedule and persist to SQLite."""
         with self._lock:
             self._reminders.append(reminder)
+        if self.db:
+            try:
+                self.db.save_reminder(
+                    reminder_id=reminder.id,
+                    title=reminder.title,
+                    target_timestamp=reminder.target_timestamp,
+                    message=reminder.message,
+                    spoken_text=reminder.spoken_text,
+                    source_event=reminder.source_event,
+                    fired=reminder.fired,
+                )
+            except Exception as e:
+                logger.debug(f"[Assistant] Error persisting reminder: {e}")
 
     def _reminder_loop(self):
         """Check for due reminders and fire them."""
@@ -167,6 +208,12 @@ class ProactiveEngine:
 
             for rem in due_reminders:
                 logger.info(f"[Assistant] FIRING SCHEDULED REMINDER: {rem.title}")
+                if self.db:
+                    try:
+                        self.db.mark_reminder_fired(rem.id)
+                    except Exception as e:
+                        logger.debug(f"[Assistant] Error marking reminder fired in DB: {e}")
+
                 if self.on_voice_alert:
                     try:
                         self.on_voice_alert(rem.spoken_text)

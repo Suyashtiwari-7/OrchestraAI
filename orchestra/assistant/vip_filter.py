@@ -39,34 +39,71 @@ class PriorityEvaluation:
 
 
 class VIPFilter:
-    """Manages VIP lists, muted groups, and AI message urgency classification."""
+    """Manages VIP lists, muted groups, and AI message urgency classification with SQLite persistence."""
 
-    def __init__(self, router: Optional[ModelRouter] = None):
+    def __init__(self, router: Optional[ModelRouter] = None, db: Optional[Any] = None):
         self.router = router
+        self.db = db
+        if self.db is None:
+            try:
+                from ..memory.database import MemoryDatabase
+                self.db = MemoryDatabase()
+            except Exception:
+                self.db = None
+
         self._vips: Dict[str, str] = {}  # name.lower() -> relationship
         self._muted_groups: Set[str] = set()
 
+        # Load persisted contacts and muted groups
+        if self.db:
+            try:
+                self._vips = self.db.get_vips()
+                self._muted_groups = set(self.db.get_muted_groups())
+                logger.info(f"[Assistant] Loaded {len(self._vips)} VIPs and {len(self._muted_groups)} muted groups from DB.")
+            except Exception as e:
+                logger.debug(f"[Assistant] Could not load persisted VIPs: {e}")
+
     def add_vip(self, name: str, relationship: str = "VIP"):
-        """Add a contact to Tier 1 VIP whitelist."""
+        """Add a contact to Tier 1 VIP whitelist and persist."""
         clean = name.lower().strip()
         self._vips[clean] = relationship
+        if self.db:
+            try:
+                self.db.save_vip(clean, relationship)
+            except Exception as e:
+                logger.debug(f"[Assistant] DB save VIP failed: {e}")
         logger.info(f"[Assistant] Added VIP contact: {name} ({relationship})")
 
     def remove_vip(self, name: str):
-        """Remove a contact from VIP whitelist."""
+        """Remove a contact from VIP whitelist and persist."""
         clean = name.lower().strip()
         self._vips.pop(clean, None)
+        if self.db:
+            try:
+                self.db.remove_vip(clean)
+            except Exception as e:
+                logger.debug(f"[Assistant] DB remove VIP failed: {e}")
 
     def mute_group(self, group_name: str):
-        """Add a group chat to Tier 3 Muted list."""
+        """Add a group chat to Tier 3 Muted list and persist."""
         clean = group_name.lower().strip()
         self._muted_groups.add(clean)
+        if self.db:
+            try:
+                self.db.save_muted_group(clean)
+            except Exception as e:
+                logger.debug(f"[Assistant] DB save muted group failed: {e}")
         logger.info(f"[Assistant] Muted group chat: {group_name}")
 
     def unmute_group(self, group_name: str):
-        """Unmute a group chat."""
+        """Unmute a group chat and persist."""
         clean = group_name.lower().strip()
         self._muted_groups.discard(clean)
+        if self.db:
+            try:
+                self.db.remove_muted_group(clean)
+            except Exception as e:
+                logger.debug(f"[Assistant] DB remove muted group failed: {e}")
 
     def get_tier(self, sender: str, is_group: bool = False) -> ContactTier:
         """Determine contact tier for a sender or group."""

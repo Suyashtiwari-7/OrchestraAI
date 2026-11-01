@@ -41,7 +41,7 @@ Your job is to analyze the user's input and classify it into EXACTLY ONE task ca
 
 6. **web_scrape** — The user provides a URL and wants its content fetched, scraped, summarized, or analyzed. Look for URLs (http/https links) in the input.
 
-7. **system_command** — The user wants to trigger local actions on their machine, launch apps, schedule meetings/events, set reminders, set timers, control system settings (volume, brightness), perform file operations, check/read/reply/send emails and inbox messages, check calendar items, or automate tasks (e.g. play music, send/read/check emails, schedule tasks). Keywords: "open", "launch", "run", "start", "schedule", "remind", "set volume", "delete file", "play", "send email", "read email", "check email", "inbox", "mail".
+7. **system_command** — The user wants to trigger local actions on their machine, launch apps, schedule meetings/events, set reminders, set timers, control system settings (volume, brightness, mute), control media playback (pause, resume, play, next track, skip, stop), inspect what is on the active window or screen ('look at screen', 'what is on my screen', 'take screenshot'), perform file operations, check/read/reply/send emails and inbox messages, check calendar items, or automate tasks (e.g. play music, send/read/check emails, schedule tasks). Keywords: "open", "launch", "run", "start", "schedule", "remind", "set volume", "pause", "resume", "next track", "skip", "mute", "unmute", "screenshot", "look at my screen", "delete file", "play", "send email", "read email", "check email", "inbox", "mail".
 
 8. **web_search** — The user asks about current events, news, real-time information, weather, live stock/crypto prices, or questions that require searching the internet/live web for the latest info. Keywords: "news", "current", "weather", "latest", "today", "live price", "search for".
 
@@ -53,7 +53,8 @@ Your job is to analyze the user's input and classify it into EXACTLY ONE task ca
 - If the input requires a complex series of steps, a compound command, opens an application AND performs another action in it (e.g., "open notepad and write Hello World"), OR involves sending messages in chat apps (e.g. Teams, Slack, WhatsApp) where account clarification might be needed, classify as "agentic_chain".
 - If the input contains a URL (starts with http:// or https://), classify as "web_scrape".
 - If the input explicitly asks to create/generate/draw an image or visual, classify as "image_generation".
-- If the input is asking to open/launch/run/start local applications (WITHOUT typing), schedule tasks/meetings, set reminders, check/read/reply/send emails via Outlook, check calendar events, control system settings, or run shell/Python scripts, classify as "system_command".
+- If the input is asking to open/launch/run/start local applications (WITHOUT typing), schedule tasks/meetings, set reminders, check/read/reply/send emails via Outlook, check calendar events, control system settings, control media playback (pause/resume/skip/mute), inspect screen or active window, or run shell/Python scripts, classify as "system_command".
+- If the input is a follow-up, preference, or correction regarding an action or platform (e.g. asking to play on YouTube, open in browser, switch app, or comments like "u would have also asked for browser youtube"), classify as "system_command".
 - If the input requires real-time information, current news, weather, live data, or queries starting with "search", classify as "web_search".
 - If unsure between categories, prefer "general".
 - The confidence score should reflect how certain you are (0.0 to 1.0).
@@ -107,7 +108,7 @@ class TaskClassifier:
 
         self._classifier_model = MODELS[settings.classifier_model].model_id
 
-    def classify(self, user_input: str) -> ClassificationResult:
+    def classify(self, user_input: str, history: Optional[list[dict]] = None) -> ClassificationResult:
         """
         Classify the user's input into a task type.
 
@@ -115,13 +116,7 @@ class TaskClassifier:
         1. Check for special commands (/image, /scrape, /help, etc.)
         2. Check for @provider overrides (@gemini, @groq, @cerebras)
         3. Check for URL patterns (auto-detect web_scrape)
-        4. Use Gemini Flash for AI-powered classification
-
-        Args:
-            user_input: The raw text from the user.
-
-        Returns:
-            ClassificationResult with the detected task type and confidence.
+        4. Use AI-powered classification with conversation history context
         """
         cleaned = user_input.strip()
 
@@ -145,11 +140,36 @@ class TaskClassifier:
             )
 
         # --- Step 4: AI-powered classification ---
-        return self._ai_classify(cleaned)
+        return self._ai_classify(cleaned, history=history)
 
     def _check_commands(self, text: str) -> Optional[ClassificationResult]:
-        """Check for slash commands that map directly to task types."""
+        """Check for slash commands and instant zero-latency heuristic shortcuts."""
         lower = text.lower()
+        clean_lower = lower.strip("!.,? ")
+
+        # Fast Heuristic 1: Casual greetings (instant 0ms response, zero token waste)
+        if clean_lower in {"hi", "hello", "hey", "yo", "sup", "what's up", "whats up", "good morning", "good afternoon", "good evening", "howdy"}:
+            return ClassificationResult(
+                task_type=TaskType.GENERAL,
+                confidence=1.0,
+                reasoning="Instant zero-latency greeting shortcut.",
+                raw_input=text,
+            )
+
+        # Fast Heuristic 2: Media playback & screen perception shortcuts
+        media_shortcuts = {
+            "pause", "pause music", "pause playback", "stop music", "resume", "resume music",
+            "next song", "next track", "skip song", "skip track", "previous song", "prev track",
+            "mute", "unmute", "mute music", "screen glance", "look at screen", "look at my screen",
+            "what's on my screen", "what is on my screen", "take screenshot", "take a screenshot"
+        }
+        if clean_lower in media_shortcuts or any(clean_lower.startswith(k) for k in ["volume ", "set volume ", "brightness "]):
+            return ClassificationResult(
+                task_type=TaskType.SYSTEM_COMMAND,
+                confidence=1.0,
+                reasoning="Instant zero-latency system/media shortcut.",
+                raw_input=text,
+            )
 
         if lower.startswith("/image "):
             return ClassificationResult(
@@ -219,16 +239,27 @@ class TaskClassifier:
         url_pattern = r'https?://[^\s<>\"\']+|www\.[^\s<>\"\']+' 
         return bool(re.search(url_pattern, text))
 
-    def _ai_classify(self, text: str) -> ClassificationResult:
+    def _ai_classify(self, text: str, history: Optional[list[dict]] = None) -> ClassificationResult:
         """
-        Use Groq Llama 3.3 70B to classify the task with AI.
+        Use Groq to classify the task with AI, with context from recent turns.
         Falls back to NVIDIA NIM, then Ollama if Groq fails.
         """
+        prompt = f"Classify this user input:\n\n{text}"
+        if history:
+            recent_turns = []
+            for item in history[-2:]:
+                role = item.get("role", "user")
+                content = str(item.get("content", ""))[:120].replace("\n", " ")
+                recent_turns.append(f"{role.capitalize()}: {content}")
+            if recent_turns:
+                context_str = " | ".join(recent_turns)
+                prompt = f"Recent conversation context: [{context_str}]\n\nClassify this new user input:\n\n{text}"
+
         # Primary: Groq (ultra-fast)
         if self._groq_provider:
             try:
                 result = self._groq_provider.generate_text(
-                    prompt=f"Classify this user input:\n\n{text}",
+                    prompt=prompt,
                     model_id=self._classifier_model,
                     system_prompt=CLASSIFIER_SYSTEM_PROMPT,
                     max_tokens=200,
@@ -242,8 +273,8 @@ class TaskClassifier:
         if self._nvidia_provider:
             try:
                 result = self._nvidia_provider.generate_text(
-                    prompt=f"Classify this user input:\n\n{text}",
-                    model_id="meta/llama-3.3-70b-instruct",
+                    prompt=prompt,
+                    model_id=MODELS["nim-llama"].model_id,
                     system_prompt=CLASSIFIER_SYSTEM_PROMPT,
                     max_tokens=200,
                     temperature=0.1,
@@ -256,7 +287,7 @@ class TaskClassifier:
         if self._ollama_provider:
             try:
                 result = self._ollama_provider.generate_text(
-                    prompt=f"Classify this user input:\n\n{text}",
+                    prompt=prompt,
                     model_id=api_keys.ollama_model or "llama3.2",
                     system_prompt=CLASSIFIER_SYSTEM_PROMPT,
                     max_tokens=200,

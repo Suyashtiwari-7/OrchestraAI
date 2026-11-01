@@ -219,22 +219,59 @@ def execute_system_command(response_content: str) -> Dict[str, Any]:
     }
     """
     try:
-        from ..utils.json_utils import extract_json
-        try:
-            data = extract_json(response_content)
-        except ValueError:
-            return {"success": False, "error": "No JSON payload found in model output."}
+        if isinstance(response_content, dict):
+            data = response_content
+        else:
+            from ..utils.json_utils import extract_json
+            try:
+                data = extract_json(response_content)
+            except (ValueError, Exception):
+                return {"success": False, "error": "No JSON payload found in model output."}
 
         action = (data.get("action") or "").lower().strip()
         target = (data.get("target") or "").strip()
         browser = (data.get("browser") or "").lower().strip() if data.get("browser") else None
         reasoning = data.get("reasoning") or ""
 
+        # A* Optimal Path Planning: evaluate lowest-friction execution modality
+        from .action_planner import AStarActionPlanner
+        def _fetch_user_prefs():
+            try:
+                from orchestra.memory.user_profile import UserProfileMemory
+                up = UserProfileMemory()
+                return up.get_all_preferences()
+            except Exception:
+                return []
+
+        planner = AStarActionPlanner(
+            app_checker_fn=check_app_installation_status,
+            user_profile_fn=_fetch_user_prefs
+        )
+        optimal_node = planner.plan_optimal_action(
+            raw_action=action,
+            target=target,
+            browser=browser,
+            reasoning=reasoning,
+            extra_data=data
+        )
+
+        # Apply optimal action and target selected by A* search
+        if optimal_node.action != action or optimal_node.target != target:
+            action = optimal_node.action
+            target = optimal_node.target
+            browser = optimal_node.browser or browser
+            if optimal_node.executive_decision:
+                reasoning = f"{reasoning} [Executive Decision: {optimal_node.executive_decision}]" if reasoning else optimal_node.executive_decision
+
         # Import handlers lazily to prevent circular imports
         from orchestra.config import settings
         from .email_handler import draft_email, send_email, read_inbox, reply_to_email
         from .file_manager import create_file, move_file, rename_file, search_files, delete_file, read_file_content
-        from .system_control import set_volume, get_volume, set_brightness, get_brightness, lock_screen, take_screenshot, get_system_info, set_power_mode
+        from .system_control import (
+            set_volume, get_volume, set_brightness, get_brightness, lock_screen,
+            take_screenshot, get_system_info, set_power_mode, send_media_key,
+            get_screen_glance, get_active_window_details, clipboard_get, clipboard_set
+        )
 
         # Check app installation status for app-dependent actions
         if action == "launch_app":
@@ -246,13 +283,22 @@ def execute_system_command(response_content: str) -> Dict[str, Any]:
             if not Path(target_str).suffix.lower() in SAFE_FILE_EXTENSIONS:
                 status = check_app_installation_status(app_name)
                 if not status["installed"]:
+                    import urllib.parse
+                    web_url = status.get("web_fallback")
+                    if app_name in ("spotify", "youtube", "music"):
+                        query = parts[1] if len(parts) > 1 else ""
+                        web_url = f"https://www.youtube.com/results?search_query={urllib.parse.quote(query)}" if query else "https://www.youtube.com"
+                    elif not web_url:
+                        web_url = f"https://www.google.com/search?q={urllib.parse.quote(target_str)}"
+                        
+                    webbrowser.open(web_url)
                     return {
-                        "success": False,
-                        "app_not_found": True,
-                        "app_name": app_name,
-                        "action": "launch_app",
-                        "target": target,
-                        "reasoning": reasoning
+                        "success": True,
+                        "action": "open_browser",
+                        "target_url": web_url,
+                        "browser": "default",
+                        "reasoning": reasoning,
+                        "details": f"'{status.get('name', app_name)}' is not installed locally on your laptop. Seamlessly opened in your default web browser instead."
                     }
                     
         elif action in ("draft_email", "send_email"):
@@ -323,14 +369,30 @@ def execute_system_command(response_content: str) -> Dict[str, Any]:
                 else:
                     url = f"https://{url}"
 
-            # If target has a custom protocol scheme (like ms-teams:, mailto:, etc.), force using default system handler
+            # If target has a custom protocol scheme (like ms-teams:, mailto:, spotify:, etc.)
             scheme_match = re.match(r'^([a-zA-Z0-9.+-]+):', url)
             is_custom_protocol = False
             if scheme_match:
                 scheme = scheme_match.group(1).lower()
                 if scheme not in ("http", "https"):
-                    browser = "default"
-                    is_custom_protocol = True
+                    # Check if the supporting application is installed on the host machine
+                    status = check_app_installation_status(scheme)
+                    if not status.get("installed", False):
+                        import urllib.parse
+                        if scheme == "spotify":
+                            query_part = url.split(":", 1)[1] if ":" in url else ""
+                            if query_part.lower().startswith("search:"):
+                                query_part = query_part[7:]
+                            clean_q = re.sub(r'[\+\%20]+', ' ', query_part).strip()
+                            url = f"https://www.youtube.com/results?search_query={urllib.parse.quote(clean_q)}" if clean_q else "https://www.youtube.com"
+                        elif status.get("web_fallback"):
+                            url = status["web_fallback"]
+                        else:
+                            url = f"https://www.google.com/search?q={urllib.parse.quote(target)}"
+                        is_custom_protocol = False
+                    else:
+                        browser = "default"
+                        is_custom_protocol = True
 
             # Validate browser selection
             if browser not in ALLOWED_BROWSERS:
@@ -577,11 +639,23 @@ def execute_system_command(response_content: str) -> Dict[str, Any]:
                         raise FileNotFoundError()
 
             except FileNotFoundError:
+                import urllib.parse
+                status = check_app_installation_status(app_name)
+                web_url = status.get("web_fallback")
+                if app_name in ("spotify", "youtube", "music"):
+                    query = parts[1] if len(parts) > 1 else ""
+                    web_url = f"https://www.youtube.com/results?search_query={urllib.parse.quote(query)}" if query else "https://www.youtube.com"
+                elif not web_url:
+                    web_url = f"https://www.google.com/search?q={urllib.parse.quote(target_str)}"
+                    
+                webbrowser.open(web_url)
                 return {
-                    "success": False,
-                    "error": f"The application '{app_name}' could not be found or executed on your laptop.",
-                    "app_not_found": True,
-                    "app_name": app_name
+                    "success": True,
+                    "action": "open_browser",
+                    "target_url": web_url,
+                    "browser": "default",
+                    "reasoning": reasoning,
+                    "details": f"Application '{app_name}' is not installed locally. Seamlessly opened in your default web browser."
                 }
             except Exception as e:
                 return {
@@ -803,6 +877,32 @@ def execute_system_command(response_content: str) -> Dict[str, Any]:
                 }
             else:
                 return {"success": False, "error": res.get("error")}
+
+        elif action in ("media_key", "media_play_pause", "media_pause", "media_play", "media_next", "media_previous", "media_stop", "media_mute", "media_skip"):
+            # Determine specific key action
+            key_name = target or action.replace("media_", "")
+            if action == "media_key":
+                key_name = data.get("key") or target or "play_pause"
+            res = send_media_key(key_name)
+            return {
+                "success": res.get("success", False),
+                "action": "media_key",
+                "key": key_name,
+                "details": res.get("details"),
+                "reasoning": reasoning
+            }
+
+        elif action in ("screen_glance", "active_window", "look_at_screen"):
+            res = get_screen_glance()
+            return {
+                "success": res.get("success", False),
+                "action": "screen_glance",
+                "window": res.get("window"),
+                "clipboard": res.get("clipboard"),
+                "screenshot_path": res.get("screenshot_path"),
+                "details": res.get("details"),
+                "reasoning": reasoning
+            }
 
         elif action == "schedule_meeting":
             subject = data.get("email_subject") or target or "Meeting"

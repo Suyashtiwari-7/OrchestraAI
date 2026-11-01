@@ -107,7 +107,7 @@ class NvidiaProvider(BaseProvider):
 
             # Extract response
             choice = response.choices[0]
-            response_text = choice.message.content or ""
+            response_text = choice.message.content or getattr(choice.message, "reasoning_content", None) or ""
 
             if not response_text:
                 raise ProviderError("NVIDIA NIM", "Empty response from model.")
@@ -143,7 +143,7 @@ class NvidiaProvider(BaseProvider):
         """Test NVIDIA NIM API connectivity with a minimal request."""
         try:
             response = self._client.chat.completions.create(
-                model="meta/llama-3.3-70b-instruct",
+                model="nvidia/nemotron-3.5-lightning-30b-a3b",
                 messages=[{"role": "user", "content": "Say OK"}],
                 max_tokens=5,
                 temperature=0.0,

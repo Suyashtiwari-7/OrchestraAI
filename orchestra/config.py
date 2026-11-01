@@ -76,31 +76,31 @@ MODELS = {
     # --- NVIDIA NIM (Free tier — primary heavy-lift models) ---
     "nim-llama": ModelConfig(
         provider=ProviderName.NVIDIA_NIM,
-        model_id="meta/llama-3.3-70b-instruct",
-        display_name="Llama 3.3 70B (NVIDIA NIM)",
+        model_id="nvidia/nemotron-3.5-lightning-30b-a3b",
+        display_name="Nemotron 3.5 30B (NVIDIA NIM)",
         max_tokens=4096,
         temperature=0.7,
     ),
     "nim-deepseek": ModelConfig(
         provider=ProviderName.NVIDIA_NIM,
-        model_id="deepseek-ai/deepseek-r1",
-        display_name="DeepSeek R1 (NVIDIA NIM)",
-        max_tokens=8192,
+        model_id="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+        display_name="Nemotron Reasoning (NVIDIA NIM)",
+        max_tokens=4096,
         temperature=0.6,
     ),
 
     # --- Groq (Ultra-fast utility — 500+ tok/sec) ---
     "groq-llama": ModelConfig(
         provider=ProviderName.GROQ,
-        model_id="llama-3.3-70b-versatile",
-        display_name="Llama 3.3 70B (Groq)",
+        model_id="qwen/qwen3.8-27b",
+        display_name="Qwen 3.8 27B (Groq)",
         max_tokens=4096,
         temperature=0.7,
     ),
     "groq-deepseek": ModelConfig(
         provider=ProviderName.GROQ,
-        model_id="deepseek-r1-distill-llama-70b",
-        display_name="DeepSeek R1 70B (Groq)",
+        model_id="openai/gpt-oss-120b",
+        display_name="GPT-OSS 120B (Groq)",
         max_tokens=4096,
         temperature=0.6,
     ),

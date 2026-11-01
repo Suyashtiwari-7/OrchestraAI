@@ -5,8 +5,17 @@ Tests for Windows system control methods (volume, brightness, screen lock, scree
 Uses mocking to prevent actual changes to system volume, screen brightness, or locking.
 """
 
-import pytest
+import sys
 from unittest.mock import patch, MagicMock
+
+# Safeguard against WMI access restrictions in sandbox/CI environments
+if "screen_brightness_control" not in sys.modules:
+    try:
+        import screen_brightness_control
+    except Exception:
+        sys.modules["screen_brightness_control"] = MagicMock()
+
+import pytest
 from orchestra.tools.system_control import (
     set_volume,
     get_volume,

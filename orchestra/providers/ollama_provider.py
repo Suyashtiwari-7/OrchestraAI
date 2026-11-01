@@ -41,6 +41,7 @@ class OllamaProvider(BaseProvider):
         history: Optional[List[Dict[str, Any]]] = None,
         max_tokens: int = 4096,
         temperature: float = 0.7,
+        image_data: Optional[bytes] = None,
     ) -> GenerationResult:
         """Generate text using local Ollama chat API."""
         start = self._measure_latency()

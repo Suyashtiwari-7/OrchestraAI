@@ -130,10 +130,16 @@ def main():
         server_thread.start()
 
         # --- 2. Create Qt Application Instantly (0.1s startup) ---
+        try:
+            QApplication.setHighDpiScaleFactorRoundingPolicy(
+                Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+            )
+        except Exception:
+            pass
         app = QApplication(sys.argv)
         app.setQuitOnLastWindowClosed(False)  # Keep running when windows are closed
         app.setApplicationName("DARKI")
-        logger.info("QApplication created.")
+        logger.info("QApplication created with High-DPI pass-through scaling.")
 
         # --- 3. Create DARKI Widget Immediately ---
         from orchestra.darki_widget import DarkiFloatingWidget

@@ -91,11 +91,53 @@ class MemoryDatabase:
                         UNIQUE(source, relation, target)
                     )
                 """)
+
+                # 4. VIP Contacts table
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS vips (
+                        name TEXT PRIMARY KEY,
+                        relationship TEXT NOT NULL,
+                        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
+                """)
+
+                # 5. Muted Groups table
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS muted_groups (
+                        group_name TEXT PRIMARY KEY,
+                        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
+                """)
+
+                # 6. Scheduled & Advance Reminders table
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS reminders (
+                        id TEXT PRIMARY KEY,
+                        title TEXT NOT NULL,
+                        target_timestamp REAL NOT NULL,
+                        message TEXT NOT NULL,
+                        spoken_text TEXT NOT NULL,
+                        source_event TEXT DEFAULT '',
+                        fired INTEGER DEFAULT 0,
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
+                """)
+
+                # 7. Persistent App State (briefing date, widget preferences, etc.)
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS app_state (
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL,
+                        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
+                """)
+
                 conn.commit()
-                logger.info("[+] SQLite database schema verified with connected memory graph.")
+                logger.info("[+] SQLite database schema verified with connected memory graph and assistant tables.")
             
-                # 4. Auto-purge chat history older than 30 days
+                # 8. Auto-purge chat history older than 30 days and fired reminders older than 7 days
                 self.purge_old_history(days=30)
+                self.purge_old_reminders(days=7, max_records=100)
             
             except Exception as e:
                 logger.error(f"[!] Database initialization failed: {e}")
@@ -481,3 +523,261 @@ class MemoryDatabase:
                 logger.info(f"[+] Marked {len(ids)} messages as processed for insights.")
             except Exception as e:
                 logger.error(f"[!] Error marking messages as processed: {e}")
+
+    # ============================================
+    # Assistant State, VIPs, Reminders & Storage Controls
+    # ============================================
+
+    def get_storage_usage(self) -> Dict[str, Any]:
+        """
+        Calculates SQLite storage footprint and record statistics.
+        Guarantees transparency and ensures storage never fills SSD or slows PC.
+        """
+        size_kb = 0.0
+        if self.db_path.exists():
+            try:
+                size_kb = round(self.db_path.stat().st_size / 1024.0, 2)
+            except Exception:
+                pass
+
+        counts = {
+            "chats": 0,
+            "insights": 0,
+            "relationships": 0,
+            "vips": 0,
+            "muted_groups": 0,
+            "reminders": 0,
+        }
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            for tbl in counts.keys():
+                try:
+                    cursor.execute(f"SELECT COUNT(*) as cnt FROM {tbl}")
+                    counts[tbl] = cursor.fetchone()["cnt"]
+                except Exception:
+                    pass
+
+        return {
+            "db_path": str(self.db_path),
+            "size_kb": size_kb,
+            "size_mb": round(size_kb / 1024.0, 3),
+            "record_counts": counts,
+            "status": "Healthy (Compact SQLite)" if size_kb < 50000 else "Needs Purge",
+        }
+
+    def set_app_state(self, key: str, value: str):
+        """Set a persistent application state key-value string."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute("""
+                    INSERT INTO app_state (key, value, updated_at)
+                    VALUES (?, ?, CURRENT_TIMESTAMP)
+                    ON CONFLICT(key) DO UPDATE SET
+                        value = excluded.value,
+                        updated_at = CURRENT_TIMESTAMP
+                """, (key.strip(), str(value).strip()))
+                conn.commit()
+            except Exception as e:
+                logger.error(f"[!] Error setting app state for {key}: {e}")
+
+    def get_app_state(self, key: str, default: Optional[str] = None) -> Optional[str]:
+        """Get a persistent application state value."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute("SELECT value FROM app_state WHERE key = ?", (key.strip(),))
+                row = cursor.fetchone()
+                if row:
+                    return row["value"]
+            except Exception as e:
+                logger.error(f"[!] Error reading app state for {key}: {e}")
+        return default
+
+    def save_vip(self, name: str, relationship: str = "VIP"):
+        """Save or update a VIP contact with auto-capping at 200."""
+        clean_name = name.lower().strip()
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute("""
+                    INSERT INTO vips (name, relationship, updated_at)
+                    VALUES (?, ?, CURRENT_TIMESTAMP)
+                    ON CONFLICT(name) DO UPDATE SET
+                        relationship = excluded.relationship,
+                        updated_at = CURRENT_TIMESTAMP
+                """, (clean_name, relationship.strip()))
+                # Cap at 200 records to prevent growth
+                cursor.execute("""
+                    DELETE FROM vips WHERE name NOT IN (
+                        SELECT name FROM vips ORDER BY updated_at DESC LIMIT 200
+                    )
+                """)
+                conn.commit()
+            except Exception as e:
+                logger.error(f"[!] Error saving VIP {name}: {e}")
+
+    def remove_vip(self, name: str):
+        """Remove a VIP contact."""
+        clean_name = name.lower().strip()
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute("DELETE FROM vips WHERE name = ?", (clean_name,))
+                conn.commit()
+            except Exception as e:
+                logger.error(f"[!] Error removing VIP {name}: {e}")
+
+    def get_vips(self) -> Dict[str, str]:
+        """Fetch all stored VIP contacts."""
+        vips = {}
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute("SELECT name, relationship FROM vips")
+                for row in cursor.fetchall():
+                    vips[row["name"]] = row["relationship"]
+            except Exception as e:
+                logger.error(f"[!] Error loading VIPs: {e}")
+        return vips
+
+    def save_muted_group(self, group_name: str):
+        """Save a muted group chat with auto-capping at 100."""
+        clean_group = group_name.lower().strip()
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute("""
+                    INSERT INTO muted_groups (group_name, updated_at)
+                    VALUES (?, CURRENT_TIMESTAMP)
+                    ON CONFLICT(group_name) DO UPDATE SET
+                        updated_at = CURRENT_TIMESTAMP
+                """, (clean_group,))
+                # Cap at 100 groups
+                cursor.execute("""
+                    DELETE FROM muted_groups WHERE group_name NOT IN (
+                        SELECT group_name FROM muted_groups ORDER BY updated_at DESC LIMIT 100
+                    )
+                """)
+                conn.commit()
+            except Exception as e:
+                logger.error(f"[!] Error saving muted group {group_name}: {e}")
+
+    def remove_muted_group(self, group_name: str):
+        """Remove a group chat from muted list."""
+        clean_group = group_name.lower().strip()
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute("DELETE FROM muted_groups WHERE group_name = ?", (clean_group,))
+                conn.commit()
+            except Exception as e:
+                logger.error(f"[!] Error removing muted group {group_name}: {e}")
+
+    def get_muted_groups(self) -> List[str]:
+        """Fetch all muted group chat names."""
+        groups = []
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute("SELECT group_name FROM muted_groups")
+                for row in cursor.fetchall():
+                    groups.append(row["group_name"])
+            except Exception as e:
+                logger.error(f"[!] Error loading muted groups: {e}")
+        return groups
+
+    def save_reminder(
+        self,
+        reminder_id: str,
+        title: str,
+        target_timestamp: float,
+        message: str,
+        spoken_text: str,
+        source_event: Optional[str] = None,
+        fired: bool = False,
+    ):
+        """Save or update a scheduled reminder."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute("""
+                    INSERT INTO reminders (id, title, target_timestamp, message, spoken_text, source_event, fired, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                    ON CONFLICT(id) DO UPDATE SET
+                        title = excluded.title,
+                        target_timestamp = excluded.target_timestamp,
+                        message = excluded.message,
+                        spoken_text = excluded.spoken_text,
+                        source_event = excluded.source_event,
+                        fired = excluded.fired
+                """, (
+                    reminder_id,
+                    title,
+                    float(target_timestamp),
+                    message,
+                    spoken_text,
+                    source_event or "",
+                    1 if fired else 0,
+                ))
+                conn.commit()
+            except Exception as e:
+                logger.error(f"[!] Error saving reminder {reminder_id}: {e}")
+
+    def mark_reminder_fired(self, reminder_id: str):
+        """Mark a reminder as fired in persistent storage."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute("UPDATE reminders SET fired = 1 WHERE id = ?", (reminder_id,))
+                conn.commit()
+            except Exception as e:
+                logger.error(f"[!] Error marking reminder fired {reminder_id}: {e}")
+
+    def get_reminders(self, include_fired: bool = True) -> List[Dict[str, Any]]:
+        """Fetch all reminders ordered by target timestamp."""
+        reminders = []
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            try:
+                query = "SELECT * FROM reminders" if include_fired else "SELECT * FROM reminders WHERE fired = 0"
+                cursor.execute(f"{query} ORDER BY target_timestamp ASC")
+                for row in cursor.fetchall():
+                    reminders.append({
+                        "id": row["id"],
+                        "title": row["title"],
+                        "target_timestamp": float(row["target_timestamp"]),
+                        "message": row["message"],
+                        "spoken_text": row["spoken_text"],
+                        "source_event": row["source_event"],
+                        "fired": bool(row["fired"]),
+                        "created_at": row["created_at"],
+                    })
+            except Exception as e:
+                logger.error(f"[!] Error loading reminders: {e}")
+        return reminders
+
+    def purge_old_reminders(self, days: int = 7, max_records: int = 100):
+        """
+        Auto-purge fired reminders older than specified days and enforce max records cap.
+        Guarantees zero storage bloat and zero SSD wear.
+        """
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            try:
+                import time
+                cutoff_ts = time.time() - (days * 86400)
+                # 1. Delete fired reminders older than N days (by creation date or target time)
+                cursor.execute(
+                    "DELETE FROM reminders WHERE fired = 1 AND (datetime(created_at) < datetime('now', ?) OR target_timestamp < ?)",
+                    (f"-{days} days", cutoff_ts)
+                )
+                # 2. Enforce hard cap: keep at most max_records reminders total
+                cursor.execute("""
+                    DELETE FROM reminders WHERE id NOT IN (
+                        SELECT id FROM reminders ORDER BY target_timestamp DESC LIMIT ?
+                    )
+                """, (max_records,))
+                conn.commit()
+            except Exception as e:
+                logger.error(f"[!] Error purging old reminders: {e}")

@@ -58,7 +58,19 @@ class UserProfileMemory:
         # List of regex rules to match personal declarations
         rules = [
             (r"\bmy name is\b\s+([a-zA-Z0-9\s\-\_]{2,30})", "Personal Info", "name", "My name is {}"),
-            (r"\bi prefer\b\s+([a-zA-Z0-9\s\-\_]{2,50})", "Preferences", "preference_{}", "I prefer {}"),
+            (r"\b(?:i\s+)?prefer\b\s+([a-zA-Z0-9\s\-\_]{2,50})", "Preferences", "preference_{}", "I prefer {}"),
+            (r"\b(?:use|play\s+on|watch\s+on)\s+(youtube|spotify|soundcloud|netflix)\b", "Preferences", "preferred_music", "User prefers {} for media"),
+            (r"\b(?:use|open\s+in)\s+(edge|chrome|brave|firefox)\b", "Preferences", "preferred_browser", "User prefers {} as browser"),
+            (r"\b(?:use|prefer)\s+(whatsapp\s+web|web\s+whatsapp|telegram\s+web)\b", "Preferences", "preferred_comm", "User prefers {} for messaging"),
+            (r"\bmy\s+personal\s+email\s+is\b\s+([a-zA-Z0-9_\-\.]+@[a-zA-Z0-9_\-\.]+)", "Personal Info", "personal_email", "My personal email is {}"),
+            (r"\bmy\s+(?:work|official)\s+email\s+is\b\s+([a-zA-Z0-9_\-\.]+@[a-zA-Z0-9_\-\.]+)", "Work Info", "work_email", "My official work email is {}"),
+            (r"\b(?:use|put)\s+(?:my\s+)?personal\s+email\s+([a-zA-Z0-9_\-\.]+@[a-zA-Z0-9_\-\.]+)", "Personal Info", "personal_email", "My personal email is {}"),
+            (r"\b(?:use|put)\s+(?:my\s+)?(?:work|official)\s+email\s+([a-zA-Z0-9_\-\.]+@[a-zA-Z0-9_\-\.]+)", "Work Info", "work_email", "My official work email is {}"),
+            (r"\bmy\s+(?:phone|mobile|contact)(?:\s+number)?\s+is\b\s+([+0-9\s\-]{8,18})", "Personal Info", "phone", "My phone number is {}"),
+            (r"\bmy\s+linkedin\s+is\b\s+([a-zA-Z0-9_\-\./:]+)", "Profiles", "linkedin", "My LinkedIn is {}"),
+            (r"\bmy\s+github\s+is\b\s+([a-zA-Z0-9_\-\./:]+)", "Profiles", "github", "My GitHub is {}"),
+            (r"\bmy\s+(?:zip|postal|pin)\s+code\s+is\b\s+([a-zA-Z0-9\s\-]{4,10})", "Personal Info", "postal_code", "My postal/pin code is {}"),
+            (r"\bmy\s+address\s+is\b\s+([a-zA-Z0-9\s\-\,\.]{5,60})", "Personal Info", "address", "My address is {}"),
             (r"\bi am a\b\s+([a-zA-Z0-9\s\-\_]{2,40})", "Personal Info", "occupation", "I am a {}"),
             (r"\bi live in\b\s+([a-zA-Z0-9\s\-\_]{2,40})", "Personal Info", "location", "I live in {}"),
             (r"\bmy email is\b\s+([a-zA-Z0-9_\-\.]+@[a-zA-Z0-9_\-\.]+)", "Personal Info", "email", "My email is {}"),
@@ -102,6 +114,17 @@ class UserProfileMemory:
             importance=5
         )
         self._save()
+
+    def get_all_preferences(self) -> List[str]:
+        """Returns all user preference strings stored in SQLite for the action planner."""
+        try:
+            rows = self.db.get_all_insights(limit=100)
+            return [
+                r["value"] for r in rows
+                if r.get("category", "").lower() in ("preferences", "user profile") or "prefer" in r.get("value", "").lower()
+            ]
+        except Exception:
+            return []
 
     def get_system_context(self, query_text: Optional[str] = None) -> str:
         """Format saved facts to inject as context into LLM system prompts (RAG)."""

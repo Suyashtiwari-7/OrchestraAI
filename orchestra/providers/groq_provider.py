@@ -96,7 +96,7 @@ class GroqProvider(BaseProvider):
 
             # Extract response
             choice = response.choices[0]
-            response_text = choice.message.content or ""
+            response_text = choice.message.content or getattr(choice.message, "reasoning_content", None) or ""
 
             if not response_text:
                 raise ProviderError("Groq", "Empty response from model.")
@@ -132,7 +132,7 @@ class GroqProvider(BaseProvider):
         """Test Groq API connectivity with a minimal request."""
         try:
             response = self._client.chat.completions.create(
-                model="llama-3.3-70b-versatile",
+                model="qwen/qwen3.8-27b",
                 messages=[{"role": "user", "content": "Say OK"}],
                 max_tokens=5,
                 temperature=0.0,

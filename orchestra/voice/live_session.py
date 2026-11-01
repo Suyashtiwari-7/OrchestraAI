@@ -10,6 +10,7 @@ Supports interruption: if user speaks while DARKI is talking,
 audio playback stops instantly and DARKI listens to the new input.
 """
 
+import time
 import logging
 import threading
 from typing import Callable, Optional
@@ -37,12 +38,14 @@ class LiveVoiceSession:
         Microphone → STT (Faster-Whisper) → LLM Router → TTS (Kokoro-82M) → Speaker
 
     The session handles:
-    - Automatic wake word detection (optional)
-    - Continuous speech recognition with VAD
-    - LLM response streaming with sentence-level TTS
+    - Strict wake word gating ("Hey DARKI" / "DARKI" like Google Assistant)
+    - Multi-turn conversation continuation window
+    - Dynamic ambient noise calibration
     - Interruption handling (user speaks → DARKI stops talking → listens)
     - State management (idle / listening / thinking / speaking)
     """
+
+    CONTINUED_CONVERSATION_WINDOW = 8.0  # seconds
 
     def __init__(
         self,
@@ -65,6 +68,11 @@ class LiveVoiceSession:
         self.on_state_change = on_state_change
         self._state = VoiceState.IDLE
         self._lock = threading.Lock()
+        self._last_wake_time: float = 0.0
+
+        def _on_speaking_finished():
+            self._last_wake_time = time.time()
+            self._set_state(VoiceState.LISTENING)
 
         # Initialize engines
         self.stt = STTEngine(
@@ -75,7 +83,7 @@ class LiveVoiceSession:
             voice_name=tts_voice,
             edge_voice=edge_voice,
             on_speaking_start=lambda: self._set_state(VoiceState.SPEAKING),
-            on_speaking_end=lambda: self._set_state(VoiceState.LISTENING),
+            on_speaking_end=_on_speaking_finished,
         )
 
     @property
@@ -148,7 +156,8 @@ class LiveVoiceSession:
     def _handle_transcript(self, text: str):
         """
         Called by STT when a speech segment is transcribed.
-        Interrupts any ongoing TTS and processes wake word or direct command.
+        Interrupts any ongoing TTS and strictly gates activation on wake word,
+        with an 8-second multi-turn conversation window following prior responses.
         """
         if not text or len(text.strip()) < 2:
             return
@@ -161,24 +170,32 @@ class LiveVoiceSession:
             self.tts.interrupt()
 
         is_wake, command = self._extract_wake_command(text)
+        now = time.time()
+        in_active_window = (now - self._last_wake_time) <= self.CONTINUED_CONVERSATION_WINDOW
 
-        # If wake word detected or already in an active interactive session
+        # 1. Wake word detected ("DARKI" / "Hey DARKI")
         if is_wake:
             logger.info(f"[Voice] WAKE WORD DETECTED! Command: '{command}'")
+            self._last_wake_time = now
             thread = threading.Thread(
                 target=self._process_command,
                 args=(command, True),
                 daemon=True,
             )
             thread.start()
-        elif self.state == VoiceState.LISTENING and len(text.split()) >= 2:
-            # Active conversation mode
+        # 2. Multi-turn continuation (user responding to DARKI within 8s)
+        elif in_active_window and len(text.split()) >= 1:
+            logger.info(f"[Voice] Multi-turn follow-up detected: '{text}'")
+            self._last_wake_time = now
             thread = threading.Thread(
                 target=self._process_command,
                 args=(text, False),
                 daemon=True,
             )
             thread.start()
+        # 3. Ambient conversation without wake word -> completely ignored
+        else:
+            logger.debug(f"[Voice] Ignored ambient audio (Wake word 'DARKI' required): '{text}'")
 
     def _process_command(self, command: str, was_wake_word: bool = False):
         """Process a transcribed command through the LLM and speak the response."""

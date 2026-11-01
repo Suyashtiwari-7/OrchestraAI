@@ -396,3 +396,91 @@ def get_live_telemetry() -> Dict[str, Any]:
         return {"success": False, "error": "psutil not installed. Run: pip install psutil"}
     except Exception as e:
         return {"success": False, "error": f"Failed to get telemetry: {e}"}
+
+
+# ============================================
+# Multimedia Keys — Play/Pause, Next, Prev, Stop, Mute
+# ============================================
+
+def send_media_key(key_action: str) -> Dict[str, Any]:
+    """
+    Simulates Windows global multimedia keyboard events.
+    Key actions supported:
+      - 'play_pause' / 'pause' / 'play' / 'resume' (0xB3)
+      - 'next' / 'next_track' / 'skip' (0xB0)
+      - 'previous' / 'prev_track' / 'prev' (0xB1)
+      - 'stop' (0xB2)
+      - 'mute' / 'toggle_mute' (0xAD)
+      - 'volume_up' (0xAF)
+      - 'volume_down' (0xAE)
+    Works universally across Spotify, YouTube (Edge/Chrome), VLC, and Windows media players.
+    """
+    VK_MAP = {
+        "play_pause": 0xB3,
+        "pause": 0xB3,
+        "play": 0xB3,
+        "resume": 0xB3,
+        "toggle_playback": 0xB3,
+        "next": 0xB0,
+        "next_track": 0xB0,
+        "skip": 0xB0,
+        "previous": 0xB1,
+        "prev_track": 0xB1,
+        "prev": 0xB1,
+        "stop": 0xB2,
+        "mute": 0xAD,
+        "toggle_mute": 0xAD,
+        "volume_up": 0xAF,
+        "volume_down": 0xAE,
+    }
+    action_clean = key_action.lower().strip()
+    vk_code = VK_MAP.get(action_clean, 0xB3)
+
+    try:
+        user32 = ctypes.windll.user32
+        # KEYEVENTF_EXTENDEDKEY = 0x0001, KEYEVENTF_KEYUP = 0x0002
+        user32.keybd_event(vk_code, 0, 1, 0)
+        user32.keybd_event(vk_code, 0, 1 | 2, 0)
+        return {
+            "success": True,
+            "action": "media_key",
+            "key": action_clean,
+            "vk_code": hex(vk_code),
+            "details": f"Triggered global Windows media key: {action_clean} ({hex(vk_code)})."
+        }
+    except Exception as e:
+        return {"success": False, "error": f"Failed to send media key: {e}"}
+
+
+# ============================================
+# Screen Glance — Active Window + Visual Snapshot
+# ============================================
+
+def get_screen_glance(save_dir: str = None) -> Dict[str, Any]:
+    """
+    Captures a full perception glance of what the user is currently looking at:
+    - Active foreground window title and process name
+    - Clipboard contents preview
+    - Fresh screenshot saved for multi-modal inspection
+    """
+    window = get_active_window_details()
+    clip = clipboard_get()
+    shot = take_screenshot(save_dir=save_dir)
+
+    win_title = window.get("window_title", "Unknown")
+    proc_name = window.get("process_name", "Unknown")
+    clip_preview = clip.get("content", "")[:300] if clip.get("success") else ""
+    shot_path = shot.get("path") if shot.get("success") else None
+
+    summary = f"Active Window: '{win_title}' ({proc_name})"
+    if clip_preview:
+        summary += f" | Clipboard: {clip_preview[:80]}..."
+
+    return {
+        "success": True,
+        "window": window,
+        "clipboard": clip,
+        "screenshot_path": shot_path,
+        "details": summary
+    }
+

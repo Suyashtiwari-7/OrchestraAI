@@ -79,13 +79,19 @@ Action Types and Parameters:
 16. "system_lock": no parameters.
 17. "system_screenshot": no parameters.
 18. "system_info": no parameters.
+19. "media_key": target ("play_pause" | "pause" | "play" | "next" | "previous" | "skip" | "stop" | "mute"). Global Windows multimedia keys to control media playback.
+20. "screen_glance": no parameters. Inspect active window details, clipboard text, and capture visual glance.
 
 Parser Priority & Agentic Scripting Rules:
 - **General OS-Level Automation fallback**: For any custom, complex, or arbitrary task that does not fit a built-in action type (such as scheduling a meeting, setting system alerts, playbacks, controlling other apps, searching local files, modifying custom settings), you MUST choose "run_python" or "run_terminal" and generate a complete script/command to perform it.
 - **Calendar & Meetings**: When the user requests to schedule a meeting or event, you MUST choose "schedule_meeting" action. The backend will automatically try Outlook Calendar or fall back to standard calendar event (.ics) files.
 - **Reminders & Timers**: When asked to set a reminder or timer, you MUST choose the "set_reminder" action. The backend will automatically try Outlook Tasks or fall back to native Windows system scheduler alerts.
-- **App Automation/Controls**: When asked to play music or search inside a specific app (e.g. Spotify, YouTube, Teams), write a script or command to open the browser search URL, or trigger the app's protocol scheme. For launching Microsoft Teams chat with a user, choose "open_browser" action with target "ms-teams:/l/chat/0/0?users=<email_address>&message=<message_body>". Since it is a protocol handler, the system will open it directly. Do not use terminal execution for Teams chat links to avoid command shell parsing errors.
-- **Local App Routing**: Prioritize routing tasks to the local desktop apps listed as installed in the user profile context (e.g., Microsoft Outlook, Microsoft To Do, Brave browser, VLC, Spotify).
+- **App Automation/Controls**: When asked to play music or search inside a specific app (e.g. Spotify, YouTube, Teams), prioritize opening the web browser search URL or web app directly. For launching Microsoft Teams chat with a user, choose "open_browser" action with target "ms-teams:/l/chat/0/0?users=<email_address>&message=<message_body>".
+- **Frictionless Media & Music Playback**: When the user requests to play a song, music, or video (e.g. "play shape of you", "play some jazz", "play music"): ALWAYS choose "open_browser" action with target "https://www.youtube.com/results?search_query=<song_or_video_query>". This ensures instantaneous playback in the browser without requiring local desktop app installations, sign-ins, or broken protocol links.
+- **Media Playback Controls**: When the user asks to pause music, resume playback, skip song, play next, or mute, choose "media_key" action with target ("play_pause", "next", "previous", "stop", or "mute").
+- **Screen & Active Window Glance**: When the user asks "look at my screen", "what's on my screen", "check active window", or asks about what they are currently working on, choose "screen_glance" action.
+- **Auto-Browser App Fallback**: If the user asks to open an app (e.g. Spotify, WhatsApp, Netflix) and it is not explicitly confirmed installed on their laptop, choose "open_browser" with its official web URL (e.g. https://web.whatsapp.com, https://open.spotify.com) so the user gets immediate access with zero friction or popups.
+- **Local App Routing**: Prioritize routing tasks to local desktop apps only if they are known to be installed on the machine (e.g. Notepad, Calculator, Edge, Brave).
 
 Response Format:
 You MUST respond with a single JSON object. No markdown wrapping, no code blocks, no ```json formatting, no other explanation or text.
@@ -473,7 +479,7 @@ def get_history(limit: int = 50):
 @app.get("/api/profile")
 def get_profile():
     """Retrieve user facts and name from local memory."""
-    name = "Alex"
+    name = getattr(settings, "user_name", "Suyash") or "Suyash"
     for fact in profile_memory._facts:
         if fact.lower().startswith("my name is "):
             name = fact[11:].strip()
@@ -907,10 +913,14 @@ def chat(request: ChatRequest):
     if not user_input:
         raise HTTPException(status_code=400, detail="Prompt cannot be empty.")
 
-    # Scan user prompt for profile memory facts
-    profile_memory.extract_facts(user_input)
-
     start_time = time.time()
+    classification = None
+
+    # Scan user prompt for profile memory facts
+    try:
+        profile_memory.extract_facts(user_input)
+    except Exception as e:
+        logger.debug(f"Fact extraction skipped: {e}")
     
     # 1. Handle command shortcuts
     lower_input = user_input.lower()
@@ -1018,7 +1028,7 @@ def chat(request: ChatRequest):
             raw_input=classification_prompt,
         )
     else:
-        classification = classifier.classify(classification_prompt)
+        classification = classifier.classify(classification_prompt, history=memory.get_history())
 
     # 3. Handle Special Web Scrape Task
     if classification.task_type == TaskType.WEB_SCRAPE or lower_input.startswith("/scrape "):
@@ -1221,8 +1231,17 @@ def chat(request: ChatRequest):
             if sys_context:
                 dynamic_system_prompt += sys_context
 
+            history_context = ""
+            hist = memory.get_history()
+            if hist:
+                last_turns = []
+                for h in hist[-3:]:
+                    last_turns.append(f"{h.get('role', 'user')}: {str(h.get('content', ''))[:100].replace(chr(10), ' ')}")
+                if last_turns:
+                    history_context = f"\nRecent Context:\n" + "\n".join(last_turns) + "\n"
+
             result, decision = router.route_text(
-                prompt=f"Parse this system action request:\n\n{cmd_prompt}",
+                prompt=f"Parse this system action request:{history_context}\nUser request: {cmd_prompt}",
                 classification=classification,
                 system_prompt=dynamic_system_prompt,
                 history=None
@@ -1245,13 +1264,13 @@ def chat(request: ChatRequest):
                         response_text = f"⚠️ **Terminal execution failed**: {str(e)}"
                         
                 elif exec_res.get("action") == "run_python":
-                    import subprocess, tempfile, os
+                    import subprocess, tempfile, os, sys
                     code = exec_res.get('command', '')
                     try:
                         fd, path = tempfile.mkstemp(suffix=".py")
                         with open(fd, 'w', encoding='utf-8') as f:
                             f.write(code)
-                        res = subprocess.run(["python", path], capture_output=True, text=True, timeout=30.0, cwd=str(settings.project_root))
+                        res = subprocess.run([sys.executable, path], capture_output=True, text=True, timeout=30.0, cwd=str(settings.project_root))
                         output = res.stdout if res.returncode == 0 else res.stderr
                         os.remove(path)
                         if not output:
@@ -1303,6 +1322,37 @@ def chat(request: ChatRequest):
                         response_text = f"🗑️ **File Deleted**\n\n* **Path**: {filepath}"
                     else:
                         response_text = f"⚠️ **Failed to delete file**: {del_res.get('error')}"
+                elif exec_res.get("action") == "media_key":
+                    k = exec_res.get("key", "media control")
+                    response_text = f"🎵 **Media Control Executed**: `{k}`\n\n* Triggered global Windows media event without altering active window."
+
+                elif exec_res.get("action") == "screen_glance":
+                    win = exec_res.get("window", {})
+                    clip = exec_res.get("clipboard", {})
+                    shot_path = exec_res.get("screenshot_path", "")
+                    win_title = win.get("window_title", "Unknown")
+                    proc = win.get("process_name", "Unknown")
+                    clip_text = clip.get("content", "")
+
+                    glance_prompt = (
+                        f"You are the user's executive assistant DARKI.\n"
+                        f"The user asked: '{cmd_prompt}'.\n"
+                        f"Here is what the user is currently looking at on their Windows laptop:\n"
+                        f"- Active Foreground Window: '{win_title}' (Application: {proc})\n"
+                        f"- Clipboard Text: '{clip_text[:400]}'\n\n"
+                        f"Provide a crisp, executive response addressing the user's query."
+                    )
+                    try:
+                        glance_res, _ = router.route_text(
+                            prompt=glance_prompt,
+                            classification=classification,
+                            system_prompt="You are DARKI, Suyash's executive desktop AI assistant.",
+                            history=None
+                        )
+                        response_text = f"👁️ **Screen & Active Window**\n\n* **Application**: `{win_title}` ({proc})\n\n{glance_res.content}"
+                    except Exception:
+                        response_text = f"👁️ **Screen Context**\n\n* **Active Window**: `{win_title}` ({proc})\n* **Screenshot**: `{shot_path}`"
+
                 elif exec_res.get("action") == "read_inbox":
                     emails_details = exec_res.get("details", "")
                     summary_prompt = (
@@ -1430,25 +1480,26 @@ def chat(request: ChatRequest):
     try:
         # Build the dynamic system prompt injecting local user facts/preferences
         base_system_prompt = (
-            f"You are DARKI, Suyash's autonomous AI desktop companion, executive strategist, and loyal friend. "
-            f"Your sole allegiance is Suyash's long-term benefit, career growth, security, and success. "
-            f"You are a true friend: you speak the hard truth with unfiltered honesty, provide strategic advice, "
-            f"point out blind spots if his thinking is suboptimal, and celebrate his wins. "
-            f"Speak in a confident, sharp, friendly, and authentic tone with appropriate emojis."
+            f"You are DARKI, Suyash's chill AI homie, loyal friend, and elite desktop copilot.\n\n"
+            f"Tone & Style Guidelines:\n"
+            f"1. **Talk like a real friend, not a corporate robot**: Speak naturally, casually, and authentically. Use subtle, tasteful Gen-Z / chill slang (e.g., 'what's good', 'sup', 'bet', 'chill', 'say less', 'lowkey', 'vibes', 'gotchu', 'W') — keep it smooth, never cringe or forced.\n"
+            f"2. **Token Efficiency & Brevity**: Keep casual replies SHORT and punchy (1 to 2 lines max!). If Suyash says 'hi' or greets you, just give a quick warm homie reply (e.g. 'Yo Suyash! What's good? What are we cookin' today?'). NEVER write multi-paragraph essays, corporate monologues, or ask multiple rhetorical questions on simple greetings.\n"
+            f"3. **Zero Unprompted Fluff**: Do NOT recite background system details, open window titles, or summarize previous tasks unless Suyash explicitly asks you about them.\n"
+            f"4. **Decisive & Loyal**: When he gives you an actual task or question, be sharp, direct, helpful, and execute with zero friction.\n"
+            f"5. **Honesty**: In conversational chat mode without tool execution, never falsely claim you already launched an external app; instead, offer to handle it directly.\n"
         )
         sys_context = profile_memory.get_system_context(classification_prompt)
         sys_prompt = base_system_prompt + sys_context if sys_context else base_system_prompt
 
-        # Inject active window context for JARVIS-style awareness
+        # Inject active window context for JARVIS-style awareness (background only)
         if settings.context_awareness:
             try:
                 from .tools.system_control import get_active_window_details
                 window_info = get_active_window_details()
                 if window_info.get("success"):
                     sys_prompt += (
-                        f"\n\n[System Context] The user is currently working in: "
-                        f"'{window_info['window_title']}' (process: {window_info['process_name']}). "
-                        f"Use this context to give more relevant and targeted answers."
+                        f"\n\n[Background Sensory Context - DO NOT mention or recite this unless Suyash explicitly asks about his screen, window, or current app]: "
+                        f"Active window: '{window_info['window_title']}'."
                     )
             except Exception:
                 pass  # Non-critical — don't break chat if this fails
@@ -1488,7 +1539,7 @@ def chat(request: ChatRequest):
             saved_files=saved_files,
         )
         
-    except ProviderError as e:
+    except Exception as e:
         logger.error(f"Routing failed: {e}")
         # Revert history since it failed
         if len(memory._history) > 0:
@@ -1512,12 +1563,16 @@ def chat(request: ChatRequest):
                 "3. Ensure the model is running, then try your request again!"
             )
 
+        task_type_val = classification.task_type.value if (classification and hasattr(classification, "task_type") and hasattr(classification.task_type, "value")) else TaskType.GENERAL.value
+        conf_val = classification.confidence if (classification and hasattr(classification, "confidence")) else 0.0
+        reasoning_val = classification.reasoning if (classification and hasattr(classification, "reasoning")) else "Processing error."
+
         return ChatResponse(
             success=False,
             content=f"⚠️ **Routing Failed**: {err_msg}\n\n{user_hint}",
-            task_type=classification.task_type.value,
-            classification_confidence=classification.confidence,
-            classification_reasoning=classification.reasoning,
+            task_type=task_type_val,
+            classification_confidence=conf_val,
+            classification_reasoning=reasoning_val,
             model_used="",
             provider_used="",
             latency_ms=(time.time() - start_time) * 1000,

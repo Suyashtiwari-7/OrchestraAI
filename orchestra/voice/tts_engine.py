@@ -232,13 +232,30 @@ class TTSEngine:
         if not audio_data or self._interrupted:
             return
 
-        # Play the MP3 audio — decode and play
+        # Play the MP3 audio — decode via soundfile or play natively via Windows MCI
         try:
-            audio_buffer = io.BytesIO(audio_data)
-            if _soundfile:
+            if _soundfile and _sounddevice:
+                audio_buffer = io.BytesIO(audio_data)
                 data, sr = _soundfile.read(audio_buffer)
                 _sounddevice.play(data, samplerate=sr)
                 _sounddevice.wait()
+            else:
+                # 100% native Windows MCI playback (zero external C-library dependency)
+                import os
+                import tempfile
+                import ctypes
+                with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
+                    tmp.write(audio_data)
+                    tmp_path = tmp.name
+
+                alias = f"mp3_{os.getpid()}_{abs(hash(tmp_path))}"
+                ctypes.windll.winmm.mciSendStringW(f'open "{tmp_path}" type mpegvideo alias {alias}', None, 0, None)
+                ctypes.windll.winmm.mciSendStringW(f'play {alias} wait', None, 0, None)
+                ctypes.windll.winmm.mciSendStringW(f'close {alias}', None, 0, None)
+                try:
+                    os.remove(tmp_path)
+                except Exception:
+                    pass
         except Exception as e:
             logger.error(f"[TTS] Edge-TTS playback error: {e}")
 

@@ -120,9 +120,20 @@ class ChatWorker(QThread):
             if resp.status_code == 200:
                 self.finished.emit(resp.json())
             else:
-                self.error.emit(f"Server returned {resp.status_code}")
+                detail = ""
+                try:
+                    data = resp.json()
+                    detail = data.get("detail") or data.get("content") or ""
+                except Exception:
+                    detail = resp.text[:200] if resp.text else ""
+                err_msg = f"Server issue ({resp.status_code}): {detail}" if detail else f"Server returned status {resp.status_code}. Retrying or check backend console."
+                self.error.emit(err_msg)
+        except requests.exceptions.ConnectionError:
+            self.error.emit("Could not reach DARKI background server. Please ensure DARKI is running.")
+        except requests.exceptions.Timeout:
+            self.error.emit("Request timed out. The AI model took too long to respond.")
         except Exception as e:
-            self.error.emit(str(e))
+            self.error.emit(f"Connection error: {str(e)}")
 
 
 # ============================================================
@@ -1347,11 +1358,12 @@ class DarkiFloatingWidget(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setFixedSize(200, 280)
 
-        # Position: bottom-right of screen
-        screen = QApplication.primaryScreen()
+        # Multi-monitor & High-DPI screen placement (placed bottom-right of active display)
+        cursor_pos = QCursor.pos()
+        screen = QApplication.screenAt(cursor_pos) or QApplication.primaryScreen()
         if screen:
             geom = screen.availableGeometry()
-            self.move(geom.x() + geom.width() - 200, geom.y() + geom.height() - 280)
+            self.move(geom.right() - 210, geom.bottom() - 290)
 
         # Drag state
         self._drag_pos = None
@@ -1428,7 +1440,16 @@ class DarkiFloatingWidget(QWidget):
     def mouseMoveEvent(self, event):
         if self._drag_pos and event.buttons() == Qt.MouseButton.LeftButton:
             new_pos = event.globalPosition().toPoint() - self._drag_pos
-            self.move(new_pos)
+            # Clamp widget within active monitor bounds
+            screen = QApplication.screenAt(event.globalPosition().toPoint()) or QApplication.primaryScreen()
+            if screen:
+                geom = screen.availableGeometry()
+                clamped_x = max(geom.left(), min(new_pos.x(), geom.right() - self.width()))
+                clamped_y = max(geom.top(), min(new_pos.y(), geom.bottom() - self.height()))
+                self.move(clamped_x, clamped_y)
+            else:
+                self.move(new_pos)
+
             self._is_dragging = True
             # Move popup with robot if visible
             if self.chat_popup.isVisible():
@@ -1475,17 +1496,29 @@ class DarkiFloatingWidget(QWidget):
         self._handle_chat(text)
 
     def _position_popup(self):
-        """Position the popup above the robot."""
-        robot_pos = self.pos()
-        popup_x = robot_pos.x() + self.width() // 2 - self.chat_popup.width() // 2
-        popup_y = robot_pos.y() - self.chat_popup.height() - 5
+        """Position the popup relative to the robot with multi-monitor and DPI bounds safety."""
+        robot_center = self.geometry().center()
+        screen = QApplication.screenAt(robot_center) or QApplication.primaryScreen()
+        if not screen:
+            self.chat_popup.move(self.pos().x(), self.pos().y() - self.chat_popup.height() - 5)
+            return
 
-        # Clamp to screen bounds
-        screen = QApplication.primaryScreen()
-        if screen:
-            geom = screen.availableGeometry()
-            popup_x = max(geom.x(), min(popup_x, geom.right() - self.chat_popup.width()))
-            popup_y = max(geom.y(), popup_y)
+        geom = screen.availableGeometry()
+        popup_w = self.chat_popup.width()
+        popup_h = self.chat_popup.height()
+
+        # Preferred position: centered horizontally above the robot
+        popup_x = self.x() + (self.width() - popup_w) // 2
+        popup_y = self.y() - popup_h - 10
+
+        # If popup overflows the top of the monitor, place it below the robot
+        if popup_y < geom.top():
+            popup_y = self.y() + self.height() + 10
+
+        # Clamp horizontally to active screen bounds
+        popup_x = max(geom.left() + 10, min(popup_x, geom.right() - popup_w - 10))
+        # Clamp vertically to active screen bounds
+        popup_y = max(geom.top() + 10, min(popup_y, geom.bottom() - popup_h - 10))
 
         self.chat_popup.move(popup_x, popup_y)
 

@@ -60,6 +60,16 @@ DARKI Execution & Safety Guidelines:
 3. **Prevent Duplicate Windows:** Do NOT call 'open_app_and_type' repeatedly for the same application in a single chain.
 4. **No Unwanted Locks:** NEVER lock the user's PC or workstation unless the user explicitly requested "lock my screen" or "lock the system".
 5. **Loyal & Actionable Completion:** When completing a task, summarize your findings and next strategic recommendations in a confident, friendly tone.
+6. **Conversational Form Filling & Active Learning**:
+   When asked to fill a form, application, or text fields on screen:
+   - First bring the target application to focus with 'gui_focus'.
+   - Inspect elements with 'gui_uia_inspect' or 'screen_glance' to discover the fields.
+   - Fill in the details you know from your stored profile facts using 'gui_type' and 'gui_key' (tab/enter).
+   - **If a field is missing, ambiguous, or requires a choice** (e.g., personal email vs. official work email, postal code, salary, or portfolio link):
+     DO NOT guess or invent fake data. Output "action": "complete" and talk naturally to Suyash like a friend:
+     e.g., "Yo Suyash! Got your name and phone filled in. Quick question: should I put your personal email or your official work email here?"
+     Provide interactive "options" buttons where applicable (e.g. [{"label": "Personal Email", "value": "Use personal email"}, {"label": "Official Email", "value": "Use official email"}]).
+   - Any new detail Suyash provides will be automatically saved into your long-term memory for all future forms!
 """
 
 class AgenticExecutor:
@@ -398,6 +408,43 @@ class AgenticExecutor:
         # Phone Telephony: Conversational AI calling
         elif action == "phone_call":
             return f"Conversational AI calling to {target} is queued. Telephony voice gateway is configured."
+
+        # GUI Automation: Inspect UIA elements inside a window
+        elif action == "gui_uia_inspect":
+            from .uia_explorer import get_clickable_elements
+            elements = get_clickable_elements(target)
+            if not elements:
+                return f"No interactive UIA elements found in window matching '{target}'. Try focusing the window first or using screen_glance."
+            summary = [f"- [{e['type']}] '{e['name']}' at ({e['rect']['center_x']}, {e['rect']['center_y']})" for e in elements[:15]]
+            return f"Found {len(elements)} interactive elements in '{target}':\n" + "\n".join(summary)
+
+        # GUI Automation: Click an element by name
+        elif action == "gui_uia_click":
+            from .uia_explorer import get_clickable_elements
+            from .gui_automation import click_position
+            elements = get_clickable_elements(target)
+            element_name = (file_content or "").lower().strip()
+            matched = [e for e in elements if element_name in e['name'].lower()]
+            if matched:
+                target_elem = matched[0]
+                cx, cy = target_elem['rect']['center_x'], target_elem['rect']['center_y']
+                res = click_position(cx, cy)
+                return f"Clicked element '{target_elem['name']}' ({target_elem['type']}) at ({cx}, {cy})."
+            return f"Element matching '{file_content}' not found in window '{target}'."
+
+        # GUI Automation: Single key presses (e.g. tab, enter, escape)
+        elif action in ("gui_key", "gui_tab"):
+            from .gui_automation import press_key
+            key_name = target or "tab"
+            res = press_key(key_name)
+            return f"Pressed key '{key_name}'."
+
+        # Screen perception glance
+        elif action in ("screen_glance", "gui_vision_click"):
+            from .system_control import get_screen_glance
+            glance = get_screen_glance()
+            win = glance.get("window", {}).get("window_title", "Unknown")
+            return f"Screen glance: Active window is '{win}'. Screenshot captured at {glance.get('screenshot_path')}."
 
         else:
             return f"Unsupported action type: {action}"
