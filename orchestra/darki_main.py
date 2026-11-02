@@ -178,7 +178,7 @@ def main():
         # Automatically open the full chat window on startup to provide immediate visual feedback
         # QTimer.singleShot(1000, open_full_chat) # Disabled per user request so only desktop widget shows
 
-        # --- 6. Live Voice Session ---
+        # --- 6. Live Voice Session (Hotkey-Activated Standby) ---
         voice_session = None
         try:
             from orchestra.voice.live_session import LiveVoiceSession, VoiceState
@@ -189,7 +189,7 @@ def main():
                 return ""
 
             def on_state_change(state):
-                """Map voice session state to mascot animation."""
+                """Map voice session state to mascot animation and UI."""
                 state_map = {
                     VoiceState.LISTENING: "listening",
                     VoiceState.THINKING: "working",
@@ -197,16 +197,21 @@ def main():
                     VoiceState.IDLE: "idle",
                 }
                 anim = state_map.get(state, "idle")
+                is_listening = (state == VoiceState.LISTENING)
                 QTimer.singleShot(0, lambda: widget.robot.set_state(anim))
+                QTimer.singleShot(0, lambda: widget.set_voice_listening_ui(is_listening))
 
             voice_session = LiveVoiceSession(
                 on_command=on_voice_command,
                 on_state_change=on_state_change
             )
-            voice_session.start()
-            logger.info("Live voice session started (Faster-Whisper + Kokoro-82M).")
+            # Connect widget voice signals
+            widget.request_voice_listen.connect(lambda: voice_session.trigger_hotkey_listen(timeout=8.0))
+            widget.speak_requested.connect(lambda spoken_text: voice_session.tts.speak_text_async(spoken_text))
+
+            logger.info("Live voice session ready in standby (Hotkey/Click activation mode).")
         except Exception as e:
-            logger.warning(f"Live voice session failed to start: {e}")
+            logger.warning(f"Live voice session failed to initialize: {e}")
 
         # --- 7. Global Hotkey ---
         hotkey_listener = None
@@ -215,11 +220,15 @@ def main():
 
             def on_hotkey():
                 """Called from hotkey thread — cross into Qt thread."""
-                QTimer.singleShot(0, lambda: widget.activate_popup())
+                def _activate():
+                    widget.activate_popup()
+                    if voice_session and settings.voice_enabled:
+                        voice_session.trigger_hotkey_listen(timeout=8.0)
+                QTimer.singleShot(0, _activate)
 
             hotkey_listener = HotkeyListener(on_activate=on_hotkey)
             hotkey_listener.start()
-            logger.info("Global hotkeys registered: Ctrl+0 and Ctrl+Numpad0")
+            logger.info("Global hotkeys registered: Alt+Space, Ctrl+0, and Ctrl+Numpad0")
         except Exception as e:
             logger.warning(f"Hotkey listener failed: {e}")
 

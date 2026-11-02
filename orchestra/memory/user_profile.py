@@ -76,6 +76,13 @@ class UserProfileMemory:
             (r"\bmy email is\b\s+([a-zA-Z0-9_\-\.]+@[a-zA-Z0-9_\-\.]+)", "Personal Info", "email", "My email is {}"),
             (r"\bi work at\b\s+([a-zA-Z0-9\s\-\_]{2,40})", "Personal Info", "company", "I work at {}"),
             (r"\bi use\b\s+([a-zA-Z0-9\s\-\_]{2,40})", "Preferences", "tool_{}", "I use {}"),
+            # Direct short-form declarations (e.g. natural answers during conversational form-filling)
+            (r"\b(?:personal(?:\s+email)?|private)(?:\s*[:=]\s*|\s+is\s+)([a-zA-Z0-9_\-\.]+@[a-zA-Z0-9_\-\.]+)", "Personal Info", "personal_email", "My personal email is {}"),
+            (r"\b(?:work|official|office)(?:\s+email)?(?:\s*[:=]\s*|\s+is\s+)([a-zA-Z0-9_\-\.]+@[a-zA-Z0-9_\-\.]+)", "Work Info", "work_email", "My official work email is {}"),
+            (r"\b(?:phone|mobile|contact)(?:\s*[:=]\s*|\s+is\s+)([+0-9\s\-]{8,18})", "Personal Info", "phone", "My phone number is {}"),
+            (r"\b(?:pin|postal|zip)(?:\s*code)?(?:\s*[:=]\s*|\s+is\s+)([a-zA-Z0-9\s\-]{4,10})", "Personal Info", "postal_code", "My postal/pin code is {}"),
+            (r"\b(?:linkedin|github)(?:\s*[:=]\s*|\s+is\s+)([a-zA-Z0-9_\-\./:]+)", "Profiles", "profile_{}", "My profile link is {}"),
+            (r"\b(?:use|prefer|put)\s+(?:my\s+)?(personal|official|work)(?:\s+email)?\b", "Preferences", "preferred_form_email", "User prefers {} email for forms"),
         ]
 
         for pattern, category, key_template, template in rules:
@@ -143,3 +150,58 @@ class UserProfileMemory:
             "Use the details above to address the user by name or respect their stated preferences.\n"
             "--- End User Profile ---\n"
         )
+
+    def get_profile(self) -> dict:
+        """
+        Extract structured dictionary of user attributes dynamically learned from conversation.
+        Used by AgenticExecutor for automatic conversational form filling.
+        """
+        rows = self.db.get_all_insights(limit=100)
+        profile = {
+            "name": "Suyash",
+            "personal_email": None,
+            "work_email": None,
+            "email": None,
+            "phone": None,
+            "linkedin": None,
+            "github": None,
+            "address": None,
+            "postal_code": None,
+            "location": None,
+            "occupation": None,
+            "preferred_form_email": None,
+        }
+        for r in rows:
+            k = r.get("key", "").lower()
+            val = r.get("value", "")
+            if "personal_email" in k:
+                m = re.search(r'([a-zA-Z0-9_\-\.]+@[a-zA-Z0-9_\-\.]+)', val)
+                if m: profile["personal_email"] = m.group(1).strip()
+            elif "work_email" in k:
+                m = re.search(r'([a-zA-Z0-9_\-\.]+@[a-zA-Z0-9_\-\.]+)', val)
+                if m: profile["work_email"] = m.group(1).strip()
+            elif k == "email":
+                m = re.search(r'([a-zA-Z0-9_\-\.]+@[a-zA-Z0-9_\-\.]+)', val)
+                if m: profile["email"] = m.group(1).strip()
+            elif "phone" in k:
+                m = re.search(r'([+0-9\s\-]{8,18})', val)
+                if m: profile["phone"] = m.group(1).strip()
+            elif "postal_code" in k:
+                profile["postal_code"] = val.replace("My postal/pin code is ", "").strip()
+            elif "address" in k:
+                profile["address"] = val.replace("My address is ", "").strip()
+            elif "location" in k:
+                profile["location"] = val.replace("I live in ", "").strip()
+            elif "name" in k and "my name is " in val.lower():
+                profile["name"] = val.lower().replace("my name is ", "").strip().title()
+            elif "preferred_form_email" in k:
+                profile["preferred_form_email"] = "personal" if "personal" in val.lower() else "work"
+
+        # General email fallback
+        if not profile["email"]:
+            profile["email"] = profile["personal_email"] or profile["work_email"]
+        return profile
+
+
+# Alias for backward compatibility across modules
+UserProfile = UserProfileMemory

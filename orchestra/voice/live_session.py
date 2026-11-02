@@ -69,10 +69,21 @@ class LiveVoiceSession:
         self._state = VoiceState.IDLE
         self._lock = threading.Lock()
         self._last_wake_time: float = 0.0
+        self._hotkey_timer: Optional[threading.Timer] = None
+        self._post_speak_timer: Optional[threading.Timer] = None
 
         def _on_speaking_finished():
             self._last_wake_time = time.time()
             self._set_state(VoiceState.LISTENING)
+            if self._post_speak_timer:
+                self._post_speak_timer.cancel()
+            def _post_timeout():
+                if self._state == VoiceState.LISTENING and (time.time() - self._last_wake_time) >= self.CONTINUED_CONVERSATION_WINDOW:
+                    logger.info("[Voice] Multi-turn conversation window elapsed. Returning to IDLE.")
+                    self.stop()
+            self._post_speak_timer = threading.Timer(self.CONTINUED_CONVERSATION_WINDOW, _post_timeout)
+            self._post_speak_timer.daemon = True
+            self._post_speak_timer.start()
 
         # Initialize engines
         self.stt = STTEngine(
@@ -94,6 +105,30 @@ class LiveVoiceSession:
     def is_active(self) -> bool:
         return self._state != VoiceState.IDLE
 
+    def trigger_hotkey_listen(self, timeout: float = 8.0):
+        """
+        Triggered on hotkey (Alt+Space) or widget click.
+        Wakes up STT, transitions state to LISTENING, and auto-sleeps after timeout
+        if no speech is captured. Saves 0% background CPU and eliminates false wakeups.
+        """
+        logger.info("[Voice] Hotkey / click voice trigger activated.")
+        self._last_wake_time = time.time()
+        if self._state != VoiceState.LISTENING:
+            self.start()
+
+        if self._hotkey_timer:
+            self._hotkey_timer.cancel()
+
+        def _timeout_check():
+            now = time.time()
+            if self._state == VoiceState.LISTENING and (now - self._last_wake_time) >= timeout:
+                logger.info("[Voice] Hotkey listening window timed out with silence. Returning to IDLE.")
+                self.stop()
+
+        self._hotkey_timer = threading.Timer(timeout, _timeout_check)
+        self._hotkey_timer.daemon = True
+        self._hotkey_timer.start()
+
     def start(self):
         """Start the live voice session — begin listening."""
         logger.info("[*] Starting live voice session...")
@@ -103,6 +138,12 @@ class LiveVoiceSession:
     def stop(self):
         """Stop the live voice session."""
         logger.info("[*] Stopping live voice session...")
+        if self._hotkey_timer:
+            self._hotkey_timer.cancel()
+            self._hotkey_timer = None
+        if self._post_speak_timer:
+            self._post_speak_timer.cancel()
+            self._post_speak_timer = None
         self.stt.stop()
         self.tts.interrupt()
         self._set_state(VoiceState.IDLE)

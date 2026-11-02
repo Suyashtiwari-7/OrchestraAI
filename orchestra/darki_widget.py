@@ -310,6 +310,7 @@ class ChatBubblePopup(QWidget):
     send_message = pyqtSignal(str)
     open_full_chat = pyqtSignal()
     cancel_task = pyqtSignal()
+    trigger_voice = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -452,6 +453,14 @@ class ChatBubblePopup(QWidget):
         """)
         card_layout.addWidget(self.chat_display)
 
+        # Quick reply pills / interactive options container (for HYBRID form-filling & clarifications)
+        self.options_container = QWidget()
+        self.options_layout = QHBoxLayout(self.options_container)
+        self.options_layout.setContentsMargins(4, 2, 4, 4)
+        self.options_layout.setSpacing(6)
+        self.options_container.setVisible(False)
+        card_layout.addWidget(self.options_container)
+
         # Input row
         input_row = QHBoxLayout()
         input_row.setSpacing(8)
@@ -475,9 +484,9 @@ class ChatBubblePopup(QWidget):
         self.input_field.returnPressed.connect(self._on_send)
         input_row.addWidget(self.input_field)
 
-        # Mic button (visual indicator)
+        # Mic button (click to activate voice listening)
         self.mic_btn = QPushButton("🎙️")
-        self.mic_btn.setToolTip("Voice listening active")
+        self.mic_btn.setToolTip("Click to speak with DARKI (or use Alt+Space)")
         self.mic_btn.setFixedSize(32, 32)
         self.mic_btn.setStyleSheet("""
             QPushButton {
@@ -490,6 +499,7 @@ class ChatBubblePopup(QWidget):
                 background: rgba(255, 255, 255, 0.1);
             }
         """)
+        self.mic_btn.clicked.connect(self.trigger_voice.emit)
         input_row.addWidget(self.mic_btn)
 
         # Send button
@@ -581,14 +591,53 @@ class ChatBubblePopup(QWidget):
         self.set_response("🛑 Task cancelled immediately.")
         self.set_loading(False)
 
-    def set_response(self, text: str):
-        """Display response text, stripping markdown artifacts."""
+    def set_response(self, text: str, options: Optional[list] = None):
+        """Display response text and optional interactive choice pills."""
         clean = text.replace("**", "").replace("`", "")
         # Remove any lingering "Processing request..." message
         if self.chat_history and self.chat_history[-1]["text"] == "✨ Processing request...":
             self.chat_history.pop()
         self.chat_history.append({"sender": "bot", "text": clean})
         self._update_chat_display()
+
+        # Update interactive option buttons (HYBRID mode)
+        while self.options_layout.count():
+            item = self.options_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+
+        if options:
+            for opt in options:
+                label = opt.get("label") or opt.get("value") or ""
+                val = opt.get("value") or label
+                btn = QPushButton(label)
+                btn.setStyleSheet("""
+                    QPushButton {
+                        background: rgba(59, 130, 246, 0.25);
+                        border: 1px solid rgba(59, 130, 246, 0.5);
+                        border-radius: 12px;
+                        color: #93c5fd;
+                        font-size: 11px;
+                        font-weight: 600;
+                        padding: 4px 10px;
+                    }
+                    QPushButton:hover {
+                        background: rgba(59, 130, 246, 0.5);
+                        color: #ffffff;
+                    }
+                """)
+                btn.clicked.connect(lambda checked=False, v=val: self._on_option_clicked(v))
+                self.options_layout.addWidget(btn)
+            self.options_container.setVisible(True)
+        else:
+            self.options_container.setVisible(False)
+
+    def _on_option_clicked(self, value: str):
+        """Handles click on an interactive option pill."""
+        self.options_container.setVisible(False)
+        self.chat_history.append({"sender": "user", "text": value})
+        self._update_chat_display()
+        self.send_message.emit(value)
 
     def set_loading(self, loading: bool):
         if loading:
@@ -1345,6 +1394,8 @@ class DarkiFloatingWidget(QWidget):
     """The main floating robot that sits on the desktop."""
 
     request_full_chat = pyqtSignal()
+    request_voice_listen = pyqtSignal()
+    speak_requested = pyqtSignal(str)
 
     def __init__(self):
         super().__init__()
@@ -1377,6 +1428,7 @@ class DarkiFloatingWidget(QWidget):
         self.chat_popup.send_message.connect(self._handle_chat)
         self.chat_popup.open_full_chat.connect(self.request_full_chat.emit)
         self.chat_popup.cancel_task.connect(self._handle_task_cancelled)
+        self.chat_popup.trigger_voice.connect(self.request_voice_listen.emit)
 
         # Start in greeting state (waves and shows the 3D HI! bubble above head)
         self.robot.set_state("greeting")
@@ -1606,9 +1658,51 @@ class DarkiFloatingWidget(QWidget):
             return
             
         # If it's a normal response (no pending actions)
-        self.chat_popup.set_response(content)
+        options = data.get("options", [])
+        self.chat_popup.set_response(content, options=options)
         self.robot.set_state("success")
+
+        # HYBRID MODE: If voice is enabled, speak the answer/question out loud
+        try:
+            import re
+            from orchestra.config import settings
+            if settings.voice_enabled and not content.startswith("PENDING_"):
+                spoken = re.sub(r'```[\s\S]*?```', '', content)
+                spoken = re.sub(r'https?://\S+', '', spoken)
+                spoken = re.sub(r'[\*\_`#]', '', spoken).strip()
+                if spoken and len(spoken) <= 300:
+                    self.speak_requested.emit(spoken)
+        except Exception:
+            pass
+
         QTimer.singleShot(2500, lambda: self.robot.set_state("idle"))
+
+    def set_voice_listening_ui(self, is_listening: bool):
+        """Update mic button style when voice listening is active vs idle."""
+        if hasattr(self, "chat_popup") and hasattr(self.chat_popup, "mic_btn"):
+            if is_listening:
+                self.chat_popup.mic_btn.setStyleSheet("""
+                    QPushButton {
+                        background: rgba(239, 68, 68, 0.4);
+                        border: 1px solid #ef4444;
+                        border-radius: 8px;
+                        font-size: 14px;
+                    }
+                """)
+                self.chat_popup.mic_btn.setToolTip("Listening for your voice... speak now!")
+            else:
+                self.chat_popup.mic_btn.setStyleSheet("""
+                    QPushButton {
+                        background: rgba(255, 255, 255, 0.05);
+                        border: 1px solid rgba(255, 255, 255, 0.08);
+                        border-radius: 8px;
+                        font-size: 14px;
+                    }
+                    QPushButton:hover {
+                        background: rgba(255, 255, 255, 0.1);
+                    }
+                """)
+                self.chat_popup.mic_btn.setToolTip("Click to speak with DARKI (or use Alt+Space)")
 
     def _show_app_fallback_wizard(self, app_name: str, orig_action: str, orig_data_encoded: str):
         # 1. Fetch app status from backend

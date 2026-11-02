@@ -156,6 +156,53 @@ class TestStrictVoiceWakeWord:
         assert stt._calibrating is True
         assert stt.speech_threshold == 0.015
 
+    def test_hotkey_voice_listen_and_timeout(self):
+        session = LiveVoiceSession(on_command=lambda cmd: "OK")
+        assert session.state == VoiceState.IDLE
+
+        with patch.object(session.stt, "start") as mock_start, patch.object(session.stt, "stop") as mock_stop:
+            # Hotkey press triggers listening window
+            session.trigger_hotkey_listen(timeout=0.2)
+            assert session.state == VoiceState.LISTENING
+            mock_start.assert_called_once()
+
+            # Wait for timeout
+            time.sleep(0.3)
+            assert session.state == VoiceState.IDLE
+            mock_stop.assert_called_once()
+
+
+class TestOrganicLearningAndProfile:
+    """Test Organic Learning: dynamic parsing of short-form conversational answers into UserProfile."""
+
+    def setup_method(self):
+        import tempfile
+        self.temp_db_path = Path(tempfile.mktemp(suffix=".db"))
+        self.db = MemoryDatabase(db_path=self.temp_db_path)
+
+    def teardown_method(self):
+        if self.temp_db_path.exists():
+            try:
+                self.temp_db_path.unlink()
+            except Exception:
+                pass
+
+    def test_organic_learning_from_short_replies(self):
+        from orchestra.memory.user_profile import UserProfileMemory
+        profile_mem = UserProfileMemory(db=self.db)
+
+        # User gives short natural answers to DARKI's questions
+        profile_mem.extract_facts("personal: suyash@gmail.com")
+        profile_mem.extract_facts("official: suyash.work@techcorp.com")
+        profile_mem.extract_facts("phone: +919876543210")
+        profile_mem.extract_facts("use personal email")
+
+        profile = profile_mem.get_profile()
+        assert profile["personal_email"] == "suyash@gmail.com"
+        assert profile["work_email"] == "suyash.work@techcorp.com"
+        assert profile["phone"] == "+919876543210"
+        assert profile["preferred_form_email"] == "personal"
+
 
 class TestExtractiveScrapeCompressor:
     """Test 5: Extractive snippet relevance compression to eliminate token bloat."""
