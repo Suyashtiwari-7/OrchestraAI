@@ -99,6 +99,17 @@ class TaskClassifier:
         else:
             self._nvidia_provider = None
 
+        # Fallback: Google Gemini
+        gemini_key = api_keys.get_key(ProviderName.GEMINI)
+        if gemini_key:
+            try:
+                from .providers.gemini_provider import GeminiProvider
+                self._gemini_provider = GeminiProvider(api_key=gemini_key)
+            except Exception:
+                self._gemini_provider = None
+        else:
+            self._gemini_provider = None
+
         # Offline fallback: Ollama
         ollama_host = api_keys.get_key(ProviderName.OLLAMA)
         if ollama_host:
@@ -171,38 +182,21 @@ class TaskClassifier:
                 raw_input=text,
             )
 
-        if lower.startswith("/image "):
-            return ClassificationResult(
-                task_type=TaskType.IMAGE_GENERATION,
-                confidence=1.0,
-                reasoning="User used /image command.",
-                raw_input=text,
-            )
-
-        if lower.startswith("/scrape "):
-            return ClassificationResult(
-                task_type=TaskType.WEB_SCRAPE,
-                confidence=1.0,
-                reasoning="User used /scrape command.",
-                raw_input=text,
-            )
-
-        if lower.startswith("/system ") or lower.startswith("/open "):
-            cmd = "/system" if lower.startswith("/system ") else "/open"
-            return ClassificationResult(
-                task_type=TaskType.SYSTEM_COMMAND,
-                confidence=1.0,
-                reasoning=f"User used {cmd} command.",
-                raw_input=text,
-            )
-
-        if lower.startswith("/search "):
-            return ClassificationResult(
-                task_type=TaskType.WEB_SEARCH,
-                confidence=1.0,
-                reasoning="User used /search command.",
-                raw_input=text,
-            )
+        slash_map = {
+            "/image ": TaskType.IMAGE_GENERATION,
+            "/scrape ": TaskType.WEB_SCRAPE,
+            "/system ": TaskType.SYSTEM_COMMAND,
+            "/open ": TaskType.SYSTEM_COMMAND,
+            "/search ": TaskType.WEB_SEARCH,
+        }
+        for prefix, task_type in slash_map.items():
+            if lower.startswith(prefix):
+                return ClassificationResult(
+                    task_type=task_type,
+                    confidence=1.0,
+                    reasoning=f"User used {prefix.strip()} command.",
+                    raw_input=text,
+                )
 
         return None
 
@@ -275,6 +269,21 @@ class TaskClassifier:
                 result = self._nvidia_provider.generate_text(
                     prompt=prompt,
                     model_id=MODELS["nim-llama"].model_id,
+                    system_prompt=CLASSIFIER_SYSTEM_PROMPT,
+                    max_tokens=200,
+                    temperature=0.1,
+                )
+                return self._parse_classification(result.content, text)
+            except Exception:
+                pass
+
+        # Fallback: Google Gemini
+        if self._gemini_provider:
+            try:
+                gemini_model = MODELS["gemini-flash"].model_id
+                result = self._gemini_provider.generate_text(
+                    prompt=prompt,
+                    model_id=gemini_model,
                     system_prompt=CLASSIFIER_SYSTEM_PROMPT,
                     max_tokens=200,
                     temperature=0.1,

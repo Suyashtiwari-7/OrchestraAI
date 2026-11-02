@@ -126,7 +126,13 @@ class ChatWorker(QThread):
                     detail = data.get("detail") or data.get("content") or ""
                 except Exception:
                     detail = resp.text[:200] if resp.text else ""
-                err_msg = f"Server issue ({resp.status_code}): {detail}" if detail else f"Server returned status {resp.status_code}. Retrying or check backend console."
+                
+                if resp.status_code == 500:
+                    err_msg = "My brain hit a temporary hiccup processing that. Give it another shot in a moment!"
+                elif detail:
+                    err_msg = f"Server issue ({resp.status_code}): {detail}"
+                else:
+                    err_msg = f"Server returned status {resp.status_code}. Retrying or check backend console."
                 self.error.emit(err_msg)
         except requests.exceptions.ConnectionError:
             self.error.emit("Could not reach DARKI background server. Please ensure DARKI is running.")
@@ -1880,7 +1886,8 @@ class DarkiFloatingWidget(QWidget):
 
     def _on_chat_error(self, error_msg: str):
         self.chat_popup.set_loading(False)
-        self.chat_popup.set_response(f"❌ Error: {error_msg}")
+        formatted_err = error_msg if error_msg.startswith(("❌", "⚠️")) else f"⚠️ {error_msg}"
+        self.chat_popup.set_response(formatted_err)
         self.robot.set_state("error")
         QTimer.singleShot(2500, lambda: self.robot.set_state("idle"))
 

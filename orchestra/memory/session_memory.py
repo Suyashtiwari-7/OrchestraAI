@@ -138,17 +138,14 @@ class SessionMemory:
     @property
     def turn_count(self) -> int:
         """Number of turns in the conversation."""
-        conn = self.db._get_connection()
-        cursor = conn.cursor()
-        count = 0
-        try:
-            cursor.execute("SELECT COUNT(*) FROM chats")
-            count = cursor.fetchone()[0]
-        except Exception:
-            pass
-        finally:
-            conn.close()
-        return count
+        with self.db._get_connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute("SELECT COUNT(*) FROM chats")
+                row = cursor.fetchone()
+                return row[0] if row else 0
+            except Exception:
+                return 0
 
     def export_to_json(self, filepath: Optional[Path] = None) -> Path:
         """Export the conversation history to a JSON file."""

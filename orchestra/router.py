@@ -160,23 +160,9 @@ class ModelRouter:
         Raises:
             ProviderError: If both primary and fallback models fail.
         """
-        has_internet = True
-        try:
-            import socket
-            socket.create_connection(("8.8.8.8", 53), timeout=1.0)
-        except Exception:
-            has_internet = False
-
-        if not has_internet and "local-llama" in MODELS:
-            import logging
-            logger = logging.getLogger(__name__)
-            logger.info("No internet detected. Routing to offline local-llama.")
-            primary_config = MODELS["local-llama"]
-            fallback_config = MODELS["local-llama"]
-        else:
-            route = ROUTING_TABLE.get(classification.task_type, ROUTING_TABLE[TaskType.GENERAL])
-            primary_config = MODELS[route.primary]
-            fallback_config = MODELS[route.fallback]
+        route = ROUTING_TABLE.get(classification.task_type, ROUTING_TABLE[TaskType.GENERAL])
+        primary_config = MODELS[route.primary]
+        fallback_config = MODELS[route.fallback]
 
         decision = RoutingDecision(
             task_type=classification.task_type,

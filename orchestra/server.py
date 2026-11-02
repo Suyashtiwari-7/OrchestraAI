@@ -906,14 +906,80 @@ def execute_sandbox(request: ExecuteSandboxRequest):
         "formatted_output": response_text
     }
 
-@app.post("/api/chat", response_model=ChatResponse)
-def chat(request: ChatRequest):
-    """Classify and route the user prompt, invoking fallbacks & tools as needed."""
-    user_input = request.prompt.strip()
-    if not user_input:
-        raise HTTPException(status_code=400, detail="Prompt cannot be empty.")
 
-    start_time = time.time()
+def format_system_action_response(exec_res: dict, cmd_prompt: str, classification, router, settings) -> str:
+    """Format and execute specialized post-action workflows for system commands."""
+    action = exec_res.get("action")
+    if action == "run_terminal":
+        import subprocess
+        cmd = exec_res.get("command", "")
+        try:
+            res = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=30.0, cwd=str(settings.project_root))
+            output = (res.stdout if res.returncode == 0 else res.stderr) or res.stderr or "[Command executed successfully with no output]"
+            return f"💻 **Terminal Output for `{cmd}`**:\n\n```\n{output.strip()}\n```"
+        except Exception as e:
+            return f"⚠️ **Terminal execution failed**: {e}"
+
+    if action == "run_python":
+        from .tools.code_sandbox import execute_python_sandbox
+        code = exec_res.get("command", "")
+        res = execute_python_sandbox(code, timeout=30.0)
+        output = res.get("output", "") or "[Python script executed successfully with no output]"
+        return f"🐍 **Python Output**:\n\n```\n{output.strip()}\n```" if res.get("success") else f"⚠️ **Python execution failed**: {output.strip()}"
+
+    if action in ("draft_email", "send_email"):
+        from .tools.email_handler import send_email
+        to, subj, body = exec_res.get("to"), exec_res.get("subject"), exec_res.get("body")
+        res = send_email(to, subj, body)
+        return f"📧 **Email Sent Successfully**\n\n* **To**: {to}\n* **Subject**: {subj}\n\n{body}" if res.get("success") else f"⚠️ **Failed to send email**: {res.get('error')}"
+
+    if action == "schedule_meeting":
+        from .tools.system_executor import schedule_meeting_handler
+        subj, dt, tm = exec_res.get("subject") or "Meeting", exec_res.get("date") or "", exec_res.get("time") or ""
+        dur, bdy = exec_res.get("duration") or 60, exec_res.get("body") or ""
+        res = schedule_meeting_handler(subj, dt, tm, dur, bdy)
+        return f"📅 **Meeting Scheduled**\n\n* **Subject**: {subj}\n* **When**: {dt} {tm}\n* **Duration**: {dur} min" if res.get("success") else f"⚠️ **Failed to schedule meeting**: {res.get('error')}"
+
+    if action == "set_reminder":
+        from .tools.system_executor import set_reminder_handler
+        msg, dt, tm = exec_res.get("message") or "", exec_res.get("date") or "", exec_res.get("time") or ""
+        res = set_reminder_handler(msg, dt, tm)
+        return f"⏰ **Reminder Set**\n\n* **Task**: {msg}\n* **When**: {dt} {tm}" if res.get("success") else f"⚠️ **Failed to set reminder**: {res.get('error')}"
+
+    if action == "file_delete":
+        from .tools.file_manager import delete_file
+        path = exec_res.get("path")
+        res = delete_file(path)
+        return f"🗑️ **File Deleted**\n\n* **Path**: {path}" if res.get("success") else f"⚠️ **Failed to delete file**: {res.get('error')}"
+
+    if action == "media_key":
+        k = exec_res.get("key", "media control")
+        return f"🎵 **Media Control Executed**: `{k}`\n\n* Triggered global Windows media event without altering active window."
+
+    if action == "screen_glance":
+        win, clip, shot = exec_res.get("window", {}), exec_res.get("clipboard", {}), exec_res.get("screenshot_path", "")
+        title, proc, clip_t = win.get("window_title", "Unknown"), win.get("process_name", "Unknown"), clip.get("content", "")
+        prompt = (f"You are DARKI, Suyash's executive assistant.\nUser asked: '{cmd_prompt}'.\n"
+                  f"Screen context:\n- Foreground: '{title}' ({proc})\n- Clipboard: '{clip_t[:400]}'\nRespond crisply.")
+        try:
+            glance_res, _ = router.route_text(prompt=prompt, classification=classification, system_prompt="You are DARKI, Suyash's executive desktop AI assistant.", history=None)
+            return f"👁️ **Screen & Active Window**\n\n* **Application**: `{title}` ({proc})\n\n{glance_res.content}"
+        except Exception:
+            return f"👁️ **Screen Context**\n\n* **Active Window**: `{title}` ({proc})\n* **Screenshot**: `{shot}`"
+
+    if action == "read_inbox":
+        prompt = (f"You are J.A.R.V.I.S., the user's intelligent AI assistant.\nUser asked: '{cmd_prompt}'.\n"
+                  f"Raw emails:\n{exec_res.get('details', '')}\nSummarize clearly, distinguishing important vs newsletters.")
+        try:
+            summary_res, _ = router.route_text(prompt=prompt, classification=classification, system_prompt="You are J.A.R.V.I.S., Tony Stark's intelligent AI assistant.", history=None)
+            return f"📬 **J.A.R.V.I.S. Email Analysis**\n\n{summary_res.content}"
+        except Exception:
+            pass
+
+    return f"💻 **System Command Executed Successfully**\n\n* **Reasoning**: {exec_res.get('reasoning')}\n* **Details**: {exec_res.get('details')}"
+
+
+def _handle_chat_logic(request: ChatRequest, user_input: str, start_time: float) -> ChatResponse:
     classification = None
 
     # Scan user prompt for profile memory facts
@@ -1251,138 +1317,13 @@ def chat(request: ChatRequest):
             latency = (time.time() - start_time) * 1000
 
             if exec_res.get("success"):
-                if exec_res.get("action") == "run_terminal":
-                    import subprocess
-                    cmd = exec_res.get('command', '')
-                    try:
-                        res = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=30.0, cwd=str(settings.project_root))
-                        output = res.stdout if res.returncode == 0 else res.stderr
-                        if not output:
-                            output = res.stderr if res.stderr else "[Command executed successfully with no output]"
-                        response_text = f"💻 **Terminal Output for `{cmd}`**:\n\n```\n{output.strip()}\n```"
-                    except Exception as e:
-                        response_text = f"⚠️ **Terminal execution failed**: {str(e)}"
-                        
-                elif exec_res.get("action") == "run_python":
-                    import subprocess, tempfile, os, sys
-                    code = exec_res.get('command', '')
-                    try:
-                        fd, path = tempfile.mkstemp(suffix=".py")
-                        with open(fd, 'w', encoding='utf-8') as f:
-                            f.write(code)
-                        res = subprocess.run([sys.executable, path], capture_output=True, text=True, timeout=30.0, cwd=str(settings.project_root))
-                        output = res.stdout if res.returncode == 0 else res.stderr
-                        os.remove(path)
-                        if not output:
-                            output = "[Python script executed successfully with no output]"
-                        response_text = f"🐍 **Python Output**:\n\n```\n{output.strip()}\n```"
-                    except Exception as e:
-                        response_text = f"⚠️ **Python execution failed**: {str(e)}"
-                        
-                elif exec_res.get("action") in ("draft_email", "send_email"):
-                    from .tools.email_handler import send_email
-                    to_s = exec_res.get("to")
-                    subj_s = exec_res.get("subject")
-                    body_s = exec_res.get("body")
-                    send_res = send_email(to_s, subj_s, body_s)
-                    if send_res.get("success"):
-                        response_text = f"📧 **Email Sent Successfully**\n\n* **To**: {to_s}\n* **Subject**: {subj_s}\n\n{body_s}"
-                    else:
-                        response_text = f"⚠️ **Failed to send email**: {send_res.get('error')}"
-                        
-                elif exec_res.get("action") == "schedule_meeting":
-                    from .tools.system_executor import schedule_meeting_handler
-                    subj = exec_res.get("subject") or "Meeting"
-                    dt = exec_res.get("date") or ""
-                    tm = exec_res.get("time") or ""
-                    dur = exec_res.get("duration") or 60
-                    bdy = exec_res.get("body") or ""
-                    sched_res = schedule_meeting_handler(subj, dt, tm, dur, bdy)
-                    if sched_res.get("success"):
-                        response_text = f"📅 **Meeting Scheduled**\n\n* **Subject**: {subj}\n* **When**: {dt} {tm}\n* **Duration**: {dur} min"
-                    else:
-                        response_text = f"⚠️ **Failed to schedule meeting**: {sched_res.get('error')}"
-                        
-                elif exec_res.get("action") == "set_reminder":
-                    from .tools.system_executor import set_reminder_handler
-                    msg = exec_res.get("message") or ""
-                    dt = exec_res.get("date") or ""
-                    tm = exec_res.get("time") or ""
-                    rem_res = set_reminder_handler(msg, dt, tm)
-                    if rem_res.get("success"):
-                        response_text = f"⏰ **Reminder Set**\n\n* **Task**: {msg}\n* **When**: {dt} {tm}"
-                    else:
-                        response_text = f"⚠️ **Failed to set reminder**: {rem_res.get('error')}"
-                        
-                elif exec_res.get("action") == "file_delete":
-                    from .tools.file_manager import delete_file
-                    filepath = exec_res.get("path")
-                    del_res = delete_file(filepath)
-                    if del_res.get("success"):
-                        response_text = f"🗑️ **File Deleted**\n\n* **Path**: {filepath}"
-                    else:
-                        response_text = f"⚠️ **Failed to delete file**: {del_res.get('error')}"
-                elif exec_res.get("action") == "media_key":
-                    k = exec_res.get("key", "media control")
-                    response_text = f"🎵 **Media Control Executed**: `{k}`\n\n* Triggered global Windows media event without altering active window."
-
-                elif exec_res.get("action") == "screen_glance":
-                    win = exec_res.get("window", {})
-                    clip = exec_res.get("clipboard", {})
-                    shot_path = exec_res.get("screenshot_path", "")
-                    win_title = win.get("window_title", "Unknown")
-                    proc = win.get("process_name", "Unknown")
-                    clip_text = clip.get("content", "")
-
-                    glance_prompt = (
-                        f"You are the user's executive assistant DARKI.\n"
-                        f"The user asked: '{cmd_prompt}'.\n"
-                        f"Here is what the user is currently looking at on their Windows laptop:\n"
-                        f"- Active Foreground Window: '{win_title}' (Application: {proc})\n"
-                        f"- Clipboard Text: '{clip_text[:400]}'\n\n"
-                        f"Provide a crisp, executive response addressing the user's query."
-                    )
-                    try:
-                        glance_res, _ = router.route_text(
-                            prompt=glance_prompt,
-                            classification=classification,
-                            system_prompt="You are DARKI, Suyash's executive desktop AI assistant.",
-                            history=None
-                        )
-                        response_text = f"👁️ **Screen & Active Window**\n\n* **Application**: `{win_title}` ({proc})\n\n{glance_res.content}"
-                    except Exception:
-                        response_text = f"👁️ **Screen Context**\n\n* **Active Window**: `{win_title}` ({proc})\n* **Screenshot**: `{shot_path}`"
-
-                elif exec_res.get("action") == "read_inbox":
-                    emails_details = exec_res.get("details", "")
-                    summary_prompt = (
-                        f"You are J.A.R.V.I.S., the user's intelligent AI assistant.\n"
-                        f"The user asked: '{cmd_prompt}'.\n"
-                        f"Here is the raw list of recent emails retrieved from their local Outlook:\n\n"
-                        f"{emails_details}\n\n"
-                        f"Please analyze these emails. Distinguish between mass newsletters/promotions/job alerts (like generic Naukri or LinkedIn alerts) and direct personal/important emails (like job offer letters, university offer letters/updates, interview schedules, submission deadlines, calendar invites, or direct messages from human contacts).\n"
-                        f"Provide a clean, smart, highly professional J.A.R.V.I.S.-style summary. Clearly highlight anything important (categorize them logically) and group the minor updates/newsletters briefly."
-                    )
-                    try:
-                        summary_res, _ = router.route_text(
-                            prompt=summary_prompt,
-                            classification=classification,
-                            system_prompt="You are J.A.R.V.I.S., Tony Stark's intelligent AI assistant.",
-                            history=None
-                        )
-                        response_text = f"📬 **J.A.R.V.I.S. Email Analysis**\n\n{summary_res.content}"
-                    except Exception as e:
-                        response_text = f"💻 **System Command Executed Successfully**\n\n* **Reasoning**: {exec_res.get('reasoning')}\n* **Details**: {exec_res.get('details')}"
-                else:
-                    response_text = f"💻 **System Command Executed Successfully**\n\n* **Reasoning**: {exec_res.get('reasoning')}\n* **Details**: {exec_res.get('details')}"
-                
+                response_text = format_system_action_response(exec_res, cmd_prompt, classification, router, settings)
                 memory.add_assistant_message(
                     content=response_text,
                     model_used=decision.model_actually_used,
                     provider=decision.provider_actually_used,
                     task_type="system_command",
                 )
-                
                 return ChatResponse(
                     success=True,
                     content=response_text,
@@ -1541,9 +1482,14 @@ def chat(request: ChatRequest):
         
     except Exception as e:
         logger.error(f"Routing failed: {e}")
-        # Revert history since it failed
-        if len(memory._history) > 0:
-            memory._history.pop()  # Pop the user prompt
+        # Revert history safely since it failed
+        try:
+            if hasattr(memory, "revert_last_user_message"):
+                memory.revert_last_user_message()
+            elif hasattr(memory, "_history") and len(memory._history) > 0:
+                memory._history.pop()
+        except Exception:
+            pass
             
         err_msg = str(e)
         user_hint = "*All primary and fallback providers failed to process this query. Please check your API keys or network connection.*"
@@ -1578,6 +1524,58 @@ def chat(request: ChatRequest):
             latency_ms=(time.time() - start_time) * 1000,
             used_fallback=False,
         )
+
+
+@app.post("/api/chat", response_model=ChatResponse)
+def chat(request: ChatRequest):
+    """Classify and route the user prompt, invoking fallbacks & tools as needed."""
+    user_input = request.prompt.strip()
+    if not user_input:
+        raise HTTPException(status_code=400, detail="Prompt cannot be empty.")
+
+    start_time = time.time()
+    try:
+        return _handle_chat_logic(request, user_input, start_time)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Routing/Chat unexpected failure: {e}")
+        try:
+            if hasattr(memory, "revert_last_user_message"):
+                memory.revert_last_user_message()
+            elif hasattr(memory, "_history") and len(memory._history) > 0:
+                memory._history.pop()
+        except Exception:
+            pass
+
+        err_msg = str(e)
+        user_hint = "*All primary and fallback providers failed to process this query. Please check your API keys or network connection.*"
+        if "ollama" in err_msg.lower() or "localhost:11434" in err_msg.lower() or "connection refused" in err_msg.lower():
+            from .config import MODELS
+            local_model = MODELS.get("local-llama")
+            model_name = local_model.model_id if local_model else "qwen2.5:7b"
+            user_hint = (
+                "🔌 **Offline Mode Setup Required**\n\n"
+                "It looks like DARKI attempted to route your query to your local offline model, but the local service was unreachable.\n\n"
+                "**To run fully offline, please:**\n"
+                "1. Install and launch the **Ollama** desktop app from [ollama.com](https://ollama.com).\n"
+                "2. Open your terminal and run:\n"
+                f"   ```bash\n   ollama run {model_name}\n   ```\n"
+                "3. Ensure the model is running, then try your request again!"
+            )
+
+        return ChatResponse(
+            success=False,
+            content=f"⚠️ **Routing Failed**: {err_msg}\n\n{user_hint}",
+            task_type=TaskType.GENERAL.value,
+            classification_confidence=0.0,
+            classification_reasoning="Unexpected chat failure caught gracefully.",
+            model_used="",
+            provider_used="",
+            latency_ms=(time.time() - start_time) * 1000,
+            used_fallback=False,
+        )
+
 
 # --- Utility Functions ---
 

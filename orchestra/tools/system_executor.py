@@ -198,6 +198,28 @@ def find_windows_executable(app_name: str) -> Optional[str]:
             
     return None
 
+
+def resolve_local_file(file_str: str) -> Optional[Path]:
+    """Search common local user directories for a given filename or path."""
+    clean_target = file_str.strip()
+    from orchestra.config import settings
+    paths_to_check = [
+        Path(clean_target),
+        Path(settings.project_root) / clean_target,
+        Path.home() / clean_target,
+        Path.home() / "Desktop" / clean_target,
+        Path.home() / "Documents" / clean_target,
+        Path.home() / "Downloads" / clean_target,
+    ]
+    for p in paths_to_check:
+        try:
+            if p.exists() and p.is_file():
+                return p
+        except Exception:
+            continue
+    return None
+
+
 def execute_system_command(response_content: str) -> Dict[str, Any]:
     """
     Parses a structured JSON response from the LLM and executes the specified system action.
@@ -444,23 +466,7 @@ def execute_system_command(response_content: str) -> Dict[str, Any]:
             # Check if target_str itself is a file referencing a safe format
             file_suffix = Path(target_str).suffix.lower()
             if file_suffix in SAFE_FILE_EXTENSIONS:
-                resolved_file = None
-                paths_to_check = [
-                    Path(target_str),
-                    Path(settings.project_root) / target_str,
-                    Path.home() / target_str,
-                    Path.home() / "Desktop" / target_str,
-                    Path.home() / "Documents" / target_str,
-                    Path.home() / "Downloads" / target_str
-                ]
-                for p in paths_to_check:
-                    try:
-                        if p.exists() and p.is_file():
-                            resolved_file = p
-                            break
-                    except Exception:
-                        continue
-                
+                resolved_file = resolve_local_file(target_str)
                 if resolved_file:
                     os.startfile(str(resolved_file))
                     return {
@@ -562,23 +568,7 @@ def execute_system_command(response_content: str) -> Dict[str, Any]:
                 elif app_name == "notepad":
                     binary_name = ALLOWED_APPS.get(app_name, "notepad.exe")
                     if args:
-                        resolved_file = None
-                        paths_to_check = [
-                            Path(args),
-                            Path(settings.project_root) / args,
-                            Path.home() / args,
-                            Path.home() / "Desktop" / args,
-                            Path.home() / "Documents" / args,
-                            Path.home() / "Downloads" / args
-                        ]
-                        for p in paths_to_check:
-                            try:
-                                if p.exists() and p.is_file():
-                                    resolved_file = p
-                                    break
-                            except Exception:
-                                continue
-                        
+                        resolved_file = resolve_local_file(args)
                         if resolved_file:
                             subprocess.Popen([binary_name, str(resolved_file)])
                         else:
