@@ -114,7 +114,21 @@ MODELS = {
         temperature=0.7,
     ),
 
-    # --- Google Gemini (Kept solely for image generation) ---
+    # --- Google Gemini (Text, Multimodal & Images) ---
+    "gemini-flash": ModelConfig(
+        provider=ProviderName.GEMINI,
+        model_id="gemini-flash-lite-latest",
+        display_name="Gemini Flash Lite",
+        max_tokens=4096,
+        temperature=0.7,
+    ),
+    "gemini-pro": ModelConfig(
+        provider=ProviderName.GEMINI,
+        model_id="gemini-3.5-flash-lite",
+        display_name="Gemini 3.5 Flash Lite",
+        max_tokens=4096,
+        temperature=0.7,
+    ),
     "gemini-imagen": ModelConfig(
         provider=ProviderName.GEMINI,
         model_id="imagen-3.0-generate-002",
@@ -138,22 +152,22 @@ class RouteConfig:
 ROUTING_TABLE: dict[TaskType, RouteConfig] = {
     TaskType.DEEP_REASONING: RouteConfig(
         primary="nim-deepseek",
-        fallback="groq-deepseek",
+        fallback="gemini-flash",
         description="Complex analysis, math, logic, multi-step reasoning",
     ),
     TaskType.CODE_GENERATION: RouteConfig(
         primary="nim-deepseek",
-        fallback="groq-deepseek",
+        fallback="gemini-flash",
         description="Write, debug, explain, or review code",
     ),
     TaskType.CREATIVE: RouteConfig(
         primary="nim-llama",
-        fallback="groq-llama",
+        fallback="gemini-flash",
         description="Brainstorming, creative writing, content generation",
     ),
     TaskType.FAST_UTILITY: RouteConfig(
-        primary="groq-llama",
-        fallback="nim-llama",
+        primary="gemini-flash",
+        fallback="groq-llama",
         description="Formatting, extraction, classification, quick summaries",
     ),
     TaskType.IMAGE_GENERATION: RouteConfig(
@@ -162,28 +176,28 @@ ROUTING_TABLE: dict[TaskType, RouteConfig] = {
         description="Generate images from text prompts",
     ),
     TaskType.WEB_SCRAPE: RouteConfig(
-        primary="groq-llama",
-        fallback="nim-llama",
+        primary="gemini-flash",
+        fallback="groq-llama",
         description="Scrape a URL and summarize/analyze its content",
     ),
     TaskType.GENERAL: RouteConfig(
-        primary="nim-llama",
+        primary="gemini-flash",
         fallback="groq-llama",
         description="General conversation and Q&A",
     ),
     TaskType.SYSTEM_COMMAND: RouteConfig(
-        primary="groq-llama",
-        fallback="nim-llama",
+        primary="gemini-flash",
+        fallback="groq-llama",
         description="Launch local applications or open websites in specific browsers",
     ),
     TaskType.WEB_SEARCH: RouteConfig(
-        primary="groq-llama",
-        fallback="nim-llama",
+        primary="gemini-flash",
+        fallback="groq-llama",
         description="Search the web for real-time information using DuckDuckGo",
     ),
     TaskType.AGENTIC_CHAIN: RouteConfig(
-        primary="nim-deepseek",
-        fallback="groq-deepseek",
+        primary="gemini-flash",
+        fallback="nim-deepseek",
         description="Plan and execute multi-step complex workflows",
     ),
 }

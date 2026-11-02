@@ -296,8 +296,9 @@ class ModelRouter:
 
         # --- Attempt 3: Loop through remaining configured providers ---
         fallback_chain = [
-            (ProviderName.NVIDIA_NIM, "nim-llama"),
+            (ProviderName.GEMINI, "gemini-flash"),
             (ProviderName.GROQ, "groq-llama"),
+            (ProviderName.NVIDIA_NIM, "nim-llama"),
             (ProviderName.OLLAMA, "local-llama"),
         ]
         
