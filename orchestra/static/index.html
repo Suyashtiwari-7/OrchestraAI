@@ -69,15 +69,18 @@
 
             <!-- Collapsible System Panels -->
             <div class="sidebar-collapsibles">
-                <details class="sidebar-accordion" open>
+                <details class="sidebar-accordion" id="api-keys-accordion" open>
                     <summary class="api-summary-header">
-                        <span>🔑 Custom API Keys</span>
-                        <button type="button" id="btn-add-key-header" class="btn-add-key-icon" title="Add API Key">+</button>
+                        <span class="api-summary-title">🔑 Custom API Keys</span>
+                        <span class="header-btn-wrap" onclick="event.stopPropagation();">
+                            <button type="button" id="btn-add-key-header" class="btn-add-key-icon" title="Add API Key">+</button>
+                        </span>
                     </summary>
                     <div class="accordion-content">
                         <div class="api-keys-manager">
-                            <div class="api-keys-subtext">
-                                Paste any API key below. Provider is automatically detected with priority failover.
+                            <div class="api-keys-subtext-row">
+                                <span class="api-keys-subtext">Provider auto-detected. Select priority from drawer:</span>
+                                <button type="button" id="btn-add-key-inline" class="btn-add-key-inline-plus" title="Add New Key Slot">➕ Add Key</button>
                             </div>
 
                             <!-- Dynamic Prioritized Keys List -->

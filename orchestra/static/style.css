@@ -259,17 +259,51 @@ button {
     line-height: 1;
 }
 
+.header-btn-wrap {
+    display: inline-flex;
+    align-items: center;
+}
+
 .btn-add-key-icon:hover {
     background: #f97316;
     color: #000;
-    box-shadow: 0 0 8px rgba(249, 115, 22, 0.5);
+    box-shadow: 0 0 10px rgba(249, 115, 22, 0.6);
+    transform: scale(1.08);
+}
+
+.api-keys-subtext-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
 }
 
 .api-keys-subtext {
     font-size: 0.72rem;
     color: var(--text-muted);
     line-height: 1.35;
-    margin-bottom: 2px;
+    flex: 1;
+}
+
+.btn-add-key-inline-plus {
+    background: rgba(249, 115, 22, 0.15);
+    border: 1px solid rgba(249, 115, 22, 0.45);
+    color: #fb923c;
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all 0.2s ease;
+}
+
+.btn-add-key-inline-plus:hover {
+    background: #f97316;
+    color: #000;
+    box-shadow: 0 0 8px rgba(249, 115, 22, 0.4);
+    transform: translateY(-1px);
 }
 
 .custom-keys-list {
@@ -286,7 +320,7 @@ button {
     display: flex;
     flex-direction: column;
     gap: 6px;
-    transition: border-color 0.2s;
+    transition: border-color 0.2s, box-shadow 0.2s;
 }
 
 .custom-key-card:hover {
@@ -295,6 +329,7 @@ button {
 
 .custom-key-card.primary-key {
     border-left: 3px solid #f97316;
+    background: rgba(249, 115, 22, 0.03);
 }
 
 .key-card-header {
@@ -304,14 +339,40 @@ button {
     gap: 6px;
 }
 
-.key-priority-badge {
-    background: rgba(249, 115, 22, 0.2);
-    color: #fb923c;
-    font-size: 0.68rem;
+.key-priority-select-wrap {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    background: rgba(249, 115, 22, 0.15);
+    border: 1px solid rgba(249, 115, 22, 0.35);
+    border-radius: 6px;
+    padding: 1px 4px;
+    transition: all 0.2s ease;
+}
+
+.key-priority-select-wrap:hover,
+.key-priority-select-wrap:focus-within {
+    border-color: #f97316;
+    background: rgba(249, 115, 22, 0.25);
+    box-shadow: 0 0 8px rgba(249, 115, 22, 0.25);
+}
+
+.key-priority-select {
+    background: transparent;
+    border: none;
+    outline: none;
+    color: #fdba74;
+    font-size: 0.72rem;
     font-weight: 700;
-    padding: 2px 6px;
-    border-radius: 4px;
-    letter-spacing: 0.5px;
+    cursor: pointer;
+    padding: 2px 0;
+}
+
+.key-priority-select option {
+    background: #18181b;
+    color: #f3f4f6;
+    font-size: 0.8rem;
+    padding: 6px;
 }
 
 .key-detected-tag {

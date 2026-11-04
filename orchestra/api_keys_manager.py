@@ -272,9 +272,9 @@ class CustomKeysManager:
         # Always inspect .env file directly so manual edits by developers in .env sync automatically!
         env_map = self._read_env_dict()
         seed_order = [
-            ("GEMINI_API_KEY", "gemini"),
             ("GROQ_API_KEY", "groq"),
             ("NVIDIA_NIM_API_KEY", "nvidia_nim"),
+            ("GEMINI_API_KEY", "gemini"),
         ]
         for env_var, fallback_prov in seed_order:
             val = env_map.get(env_var, "").strip()
