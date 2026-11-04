@@ -327,24 +327,27 @@ class ChatBubblePopup(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.resize(360, 480)
-        self.setMinimumSize(300, 350)
+        self.setMinimumSize(320, 360)
         self.setMaximumSize(550, 750)
 
         self.chat_history: list = []
         self._setup_ui()
+        self.load_recent_history()
 
     def _setup_ui(self):
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(10, 10, 10, 10)
 
-        # Container Card with modern dark glassmorphism
+        # Container Card with modern frosted dark glassmorphism
         self.card = QFrame(self)
+        self.card.setObjectName("ChatCard")
         self.card.setStyleSheet("""
-            QFrame {
+            QFrame#ChatCard {
                 background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 rgba(15, 23, 42, 0.95), stop:1 rgba(10, 15, 30, 0.98));
-                border: 1px solid rgba(255, 255, 255, 0.08);
-                border-radius: 16px;
+                    stop:0 rgba(20, 26, 36, 0.94),
+                    stop:1 rgba(11, 15, 22, 0.97));
+                border: 1px solid rgba(255, 255, 255, 0.12);
+                border-radius: 20px;
             }
         """)
         card_layout = QVBoxLayout(self.card)
@@ -370,13 +373,13 @@ class ChatBubblePopup(QWidget):
             color: #f8fafc;
             font-size: 14px;
             font-weight: 700;
-            font-family: 'Segoe UI', 'Outfit', sans-serif;
+            font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
             letter-spacing: 0.5px;
         """)
         header.addWidget(title)
 
         status_dot = QLabel("●")
-        status_dot.setStyleSheet("color: #10b981; font-size: 10px;")
+        status_dot.setStyleSheet("color: #22c55e; font-size: 10px; margin-left: 2px;")
         header.addWidget(status_dot)
 
         header.addStretch()
@@ -384,17 +387,17 @@ class ChatBubblePopup(QWidget):
         # Expand to full web chat button
         expand_btn = QPushButton("⛶")
         expand_btn.setToolTip("Open full web dashboard")
-        expand_btn.setFixedSize(24, 24)
+        expand_btn.setFixedSize(26, 26)
         expand_btn.setStyleSheet("""
             QPushButton {
                 background: transparent;
                 border: none;
-                color: #64748b;
+                color: #94a3b8;
                 font-size: 14px;
-                border-radius: 4px;
+                border-radius: 6px;
             }
             QPushButton:hover {
-                background: rgba(255, 255, 255, 0.1);
+                background: rgba(255, 255, 255, 0.12);
                 color: #f8fafc;
             }
         """)
@@ -404,17 +407,17 @@ class ChatBubblePopup(QWidget):
         # Cancel / Hide popup button (✕)
         close_btn = QPushButton("✕")
         close_btn.setToolTip("Hide popup (runs in background)")
-        close_btn.setFixedSize(24, 24)
+        close_btn.setFixedSize(26, 26)
         close_btn.setStyleSheet("""
             QPushButton {
                 background: transparent;
                 border: none;
-                color: #64748b;
+                color: #94a3b8;
                 font-size: 12px;
-                border-radius: 4px;
+                border-radius: 6px;
             }
             QPushButton:hover {
-                background: rgba(255, 255, 255, 0.1);
+                background: rgba(255, 255, 255, 0.12);
                 color: #f8fafc;
             }
         """)
@@ -424,7 +427,7 @@ class ChatBubblePopup(QWidget):
         # Switch Off / Exit DARKI completely button (⏻)
         power_btn = QPushButton("⏻")
         power_btn.setToolTip("Switch Off / Exit DARKI completely")
-        power_btn.setFixedSize(24, 24)
+        power_btn.setFixedSize(26, 26)
         power_btn.setStyleSheet("""
             QPushButton {
                 background: transparent;
@@ -432,7 +435,7 @@ class ChatBubblePopup(QWidget):
                 color: #ef4444;
                 font-size: 14px;
                 font-weight: bold;
-                border-radius: 4px;
+                border-radius: 6px;
             }
             QPushButton:hover {
                 background: rgba(239, 68, 68, 0.25);
@@ -452,9 +455,25 @@ class ChatBubblePopup(QWidget):
                 background: transparent;
                 border: none;
                 color: #e2e8f0;
-                font-family: 'Segoe UI', 'Outfit', sans-serif;
+                font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif;
                 font-size: 13px;
-                padding: 4px;
+                padding: 2px;
+            }
+            QScrollBar:vertical {
+                background: transparent;
+                width: 6px;
+                margin: 0px;
+            }
+            QScrollBar::handle:vertical {
+                background: rgba(255, 255, 255, 0.15);
+                border-radius: 3px;
+                min-height: 20px;
+            }
+            QScrollBar::handle:vertical:hover {
+                background: rgba(255, 255, 255, 0.3);
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0px;
             }
         """)
         card_layout.addWidget(self.chat_display)
@@ -467,78 +486,107 @@ class ChatBubblePopup(QWidget):
         self.options_container.setVisible(False)
         card_layout.addWidget(self.options_container)
 
-        # Input row
+        # Input row matching reference design: capsule with text & mic, and green pill Send button
         input_row = QHBoxLayout()
         input_row.setSpacing(8)
+
+        # Capsule frame for input and mic
+        self.input_capsule = QFrame()
+        self.input_capsule.setStyleSheet("""
+            QFrame {
+                background: rgba(255, 255, 255, 0.08);
+                border: 1px solid rgba(255, 255, 255, 0.14);
+                border-radius: 19px;
+            }
+            QFrame:focus-within {
+                border: 1px solid rgba(59, 130, 246, 0.6);
+                background: rgba(255, 255, 255, 0.11);
+            }
+        """)
+        capsule_layout = QHBoxLayout(self.input_capsule)
+        capsule_layout.setContentsMargins(12, 2, 6, 2)
+        capsule_layout.setSpacing(4)
 
         self.input_field = QLineEdit()
         self.input_field.setPlaceholderText("Ask DARKI anything...")
         self.input_field.setStyleSheet("""
             QLineEdit {
-                background: rgba(255, 255, 255, 0.05);
-                border: 1px solid rgba(255, 255, 255, 0.1);
-                border-radius: 10px;
+                background: transparent;
+                border: none;
                 color: #f8fafc;
                 font-size: 13px;
-                padding: 8px 12px;
-            }
-            QLineEdit:focus {
-                border-color: rgba(59, 130, 246, 0.5);
-                background: rgba(255, 255, 255, 0.08);
+                font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
+                padding: 6px 0px;
             }
         """)
         self.input_field.returnPressed.connect(self._on_send)
-        input_row.addWidget(self.input_field)
+        capsule_layout.addWidget(self.input_field)
 
-        # Mic button (click to activate voice listening)
+        # Mic button inside capsule
         self.mic_btn = QPushButton("🎙️")
         self.mic_btn.setToolTip("Click to speak with DARKI (or use Alt+Space)")
-        self.mic_btn.setFixedSize(32, 32)
+        self.mic_btn.setFixedSize(30, 30)
         self.mic_btn.setStyleSheet("""
             QPushButton {
-                background: rgba(255, 255, 255, 0.05);
-                border: 1px solid rgba(255, 255, 255, 0.08);
-                border-radius: 8px;
+                background: transparent;
+                border: none;
+                border-radius: 15px;
                 font-size: 14px;
+                color: #94a3b8;
             }
             QPushButton:hover {
-                background: rgba(255, 255, 255, 0.1);
+                background: rgba(255, 255, 255, 0.15);
+                color: #ffffff;
             }
         """)
         self.mic_btn.clicked.connect(self.trigger_voice.emit)
-        input_row.addWidget(self.mic_btn)
+        capsule_layout.addWidget(self.mic_btn)
 
-        # Send button
-        self.send_btn = QPushButton("→")
-        self.send_btn.setFixedSize(32, 32)
+        input_row.addWidget(self.input_capsule)
+
+        # Send button: Green rounded pill matching the reference design!
+        self.send_btn = QPushButton("Send")
+        self.send_btn.setFixedHeight(38)
+        self.send_btn.setMinimumWidth(64)
         self.send_btn.setStyleSheet("""
             QPushButton {
-                background: rgba(59, 130, 246, 0.2);
-                border: 1px solid rgba(59, 130, 246, 0.3);
-                border-radius: 8px;
-                color: white;
-                font-size: 16px;
-                font-weight: bold;
+                background: #22c55e;
+                border: none;
+                border-radius: 19px;
+                color: #052e16;
+                font-size: 13px;
+                font-weight: 700;
+                font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
+                padding: 0 16px;
             }
             QPushButton:hover {
-                background: rgba(59, 130, 246, 0.35);
+                background: #16a34a;
+                color: #ffffff;
+            }
+            QPushButton:pressed {
+                background: #15803d;
+            }
+            QPushButton:disabled {
+                background: rgba(34, 197, 94, 0.25);
+                color: rgba(255, 255, 255, 0.4);
             }
         """)
         self.send_btn.clicked.connect(self._on_send)
         input_row.addWidget(self.send_btn)
 
         # Cancel / Kill-switch button (visible when a task is running)
-        self.cancel_btn = QPushButton("🛑")
+        self.cancel_btn = QPushButton("🛑 Stop")
         self.cancel_btn.setToolTip("Cancel running task (Emergency Kill-Switch)")
-        self.cancel_btn.setFixedSize(32, 32)
+        self.cancel_btn.setFixedHeight(38)
         self.cancel_btn.setStyleSheet("""
             QPushButton {
                 background: rgba(239, 68, 68, 0.25);
                 border: 1px solid rgba(239, 68, 68, 0.5);
-                border-radius: 8px;
+                border-radius: 19px;
                 color: #fca5a5;
-                font-size: 14px;
+                font-size: 12px;
                 font-weight: bold;
+                padding: 0 12px;
             }
             QPushButton:hover {
                 background: rgba(239, 68, 68, 0.45);
@@ -570,11 +618,51 @@ class ChatBubblePopup(QWidget):
         self.card.installEventFilter(self)
         self.card.setMouseTracking(True)
 
+    def load_recent_history(self):
+        """Fetch recent conversation turns from server to keep popup and full window in sync."""
+        def _fetch():
+            try:
+                resp = requests.get(f"{API_BASE}/api/history?limit=15", timeout=2)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    history = data.get("history", [])
+                    if history and not self.chat_history:
+                        formatted = []
+                        for entry in history[-15:]:
+                            role = "user" if entry.get("role") == "user" else "bot"
+                            content = entry.get("content", "").strip()
+                            timestamp_raw = entry.get("timestamp")
+                            time_str = ""
+                            if timestamp_raw:
+                                try:
+                                    from datetime import datetime
+                                    dt = datetime.fromisoformat(str(timestamp_raw).replace("Z", "+00:00"))
+                                    time_str = dt.strftime("%H:%M")
+                                except Exception:
+                                    time_str = ""
+                            if not time_str:
+                                import time
+                                time_str = time.strftime("%H:%M")
+
+                            if content:
+                                formatted.append({
+                                    "sender": role,
+                                    "text": content,
+                                    "time": time_str
+                                })
+                        if formatted:
+                            self.chat_history = formatted
+                            QTimer.singleShot(0, self._update_chat_display)
+            except Exception:
+                pass
+        threading.Thread(target=_fetch, daemon=True).start()
+
     def _on_send(self):
+        import time
         text = self.input_field.text().strip()
         if text:
             self.input_field.clear()
-            self.chat_history.append({"sender": "user", "text": text})
+            self.chat_history.append({"sender": "user", "text": text, "time": time.strftime("%H:%M")})
             self._update_chat_display()
             self.send_message.emit(text)
 
@@ -599,11 +687,12 @@ class ChatBubblePopup(QWidget):
 
     def set_response(self, text: str, options: Optional[list] = None):
         """Display response text and optional interactive choice pills."""
+        import time
         clean = text.replace("**", "").replace("`", "")
-        # Remove any lingering "Processing request..." message
-        if self.chat_history and self.chat_history[-1]["text"] == "✨ Processing request...":
+        # Remove any lingering loading indicator
+        if self.chat_history and self.chat_history[-1].get("is_loading"):
             self.chat_history.pop()
-        self.chat_history.append({"sender": "bot", "text": clean})
+        self.chat_history.append({"sender": "bot", "text": clean, "time": time.strftime("%H:%M")})
         self._update_chat_display()
 
         # Update interactive option buttons (HYBRID mode)
@@ -640,87 +729,160 @@ class ChatBubblePopup(QWidget):
 
     def _on_option_clicked(self, value: str):
         """Handles click on an interactive option pill."""
+        import time
         self.options_container.setVisible(False)
-        self.chat_history.append({"sender": "user", "text": value})
+        self.chat_history.append({"sender": "user", "text": value, "time": time.strftime("%H:%M")})
         self._update_chat_display()
         self.send_message.emit(value)
 
     def set_loading(self, loading: bool):
         if loading:
-            self.chat_history.append({"sender": "bot", "text": "✨ Processing request..."})
+            self.chat_history.append({"sender": "bot", "text": "", "is_loading": True, "time": ""})
             self._update_chat_display()
             self.input_field.setEnabled(False)
+            self.send_btn.setEnabled(False)
             self.send_btn.setVisible(False)
             self.cancel_btn.setVisible(True)
         else:
-            if self.chat_history and self.chat_history[-1]["text"] == "✨ Processing request...":
+            if self.chat_history and self.chat_history[-1].get("is_loading"):
                 self.chat_history.pop()
             self._update_chat_display()
             self.input_field.setEnabled(True)
-            self.input_field.setFocus()
-            self.cancel_btn.setVisible(False)
+            self.send_btn.setEnabled(True)
             self.send_btn.setVisible(True)
+            self.cancel_btn.setVisible(False)
+            self.input_field.setFocus()
 
     def _update_chat_display(self):
-        html = """
+        import html as pyhtml
+        import time
+
+        chat_items_html = ""
+        for msg in self.chat_history:
+            sender = msg.get("sender", "bot")
+            text_val = pyhtml.escape(msg.get("text", "")).replace("\n", "<br>")
+            timestamp = msg.get("time") or time.strftime("%H:%M")
+            is_loading = msg.get("is_loading", False)
+
+            if is_loading:
+                chat_items_html += '''
+                <div class="msg-box">
+                  <div class="bubble bot-bubble typing-bubble">
+                    <span class="typing-dot">●</span> <span class="typing-dot">●</span> <span class="typing-dot">●</span>
+                  </div>
+                  <div class="clear"></div>
+                </div>
+                '''
+            elif sender == "user":
+                chat_items_html += f'''
+                <div class="msg-box">
+                  <div class="bubble user-bubble">
+                    <span class="bubble-text">{text_val}</span>
+                    <span class="time-stamp user-time">{timestamp}</span>
+                  </div>
+                  <div class="clear"></div>
+                </div>
+                '''
+            else:
+                chat_items_html += f'''
+                <div class="msg-box">
+                  <div class="bubble bot-bubble">
+                    <span class="bubble-text">{text_val}</span>
+                    <span class="time-stamp bot-time">{timestamp}</span>
+                  </div>
+                  <div class="clear"></div>
+                </div>
+                '''
+
+        today_divider = ""
+        if self.chat_history:
+            today_divider = '<div class="date-divider"><span>Today</span></div>'
+
+        html = f"""
         <html>
         <head>
         <style>
-          body {
+          body {{
             background-color: transparent;
             margin: 0;
-            padding: 0;
-          }
-          .chat-container {
-            font-family: 'Segoe UI', 'Outfit', sans-serif;
-            font-size: 13px;
-          }
-          .msg-box {
-            margin: 6px 0px;
+            padding: 4px 6px;
+            font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif;
+          }}
+          .date-divider {{
+            text-align: center;
+            margin: 8px 0 12px 0;
+          }}
+          .date-divider span {{
+            color: #94a3b8;
+            font-size: 11px;
+            font-weight: 600;
+            letter-spacing: 0.4px;
+            background: rgba(255, 255, 255, 0.06);
+            padding: 3px 12px;
+            border-radius: 10px;
+          }}
+          .msg-box {{
+            margin: 8px 0px;
             width: 100%;
-          }
-          .bubble {
-            padding: 8px 12px;
-            border-radius: 12px;
+          }}
+          .bubble {{
+            padding: 9px 13px 7px 13px;
             display: inline-block;
-            max-width: 85%;
-            line-height: 1.4;
-          }
-          .user-bubble {
-            background-color: rgba(59, 130, 246, 0.85);
+            max-width: 82%;
+            line-height: 1.45;
+            font-size: 13px;
+          }}
+          .user-bubble {{
+            background-color: rgba(68, 79, 98, 0.90);
+            border: 1px solid rgba(255, 255, 255, 0.12);
             color: #ffffff;
             float: right;
-            border-top-right-radius: 2px;
-          }
-          .bot-bubble {
-            background-color: rgba(30, 41, 59, 0.9);
-            color: #f8fafc;
-            float: left;
-            border-top-left-radius: 2px;
+            border-radius: 18px 18px 4px 18px;
+          }}
+          .bot-bubble {{
+            background-color: rgba(45, 52, 65, 0.92);
             border: 1px solid rgba(255, 255, 255, 0.08);
-          }
-          .clear {
+            color: #f1f5f9;
+            float: left;
+            border-radius: 18px 18px 18px 4px;
+          }}
+          .typing-bubble {{
+            padding: 8px 14px;
+            border-radius: 16px;
+            background-color: rgba(45, 52, 65, 0.85);
+          }}
+          .typing-dot {{
+            font-size: 8px;
+            color: #94a3b8;
+            margin: 0 1px;
+          }}
+          .bubble-text {{
+            display: inline;
+          }}
+          .time-stamp {{
+            font-size: 10px;
+            margin-left: 8px;
+            vertical-align: bottom;
+            white-space: nowrap;
+          }}
+          .user-time {{
+            color: #cbd5e1;
+          }}
+          .bot-time {{
+            color: #94a3b8;
+          }}
+          .clear {{
             clear: both;
-          }
+          }}
         </style>
         </head>
         <body>
-        <div class="chat-container">
-        """
-        for msg in self.chat_history:
-            sender = msg["sender"]
-            text_val = msg["text"].replace("\n", "<br>")
-            if sender == "user":
-                html += f'<div class="msg-box"><div class="bubble user-bubble">{text_val}</div><div class="clear"></div></div>'
-            else:
-                html += f'<div class="msg-box"><div class="bubble bot-bubble">{text_val}</div><div class="clear"></div></div>'
-        html += """
-        </div>
+          {today_divider}
+          {chat_items_html}
         </body>
         </html>
         """
         self.chat_display.setHtml(html)
-        # Scroll to bottom
         scrollbar = self.chat_display.verticalScrollBar()
         if scrollbar:
             scrollbar.setValue(scrollbar.maximum())
@@ -735,31 +897,49 @@ class ChatBubblePopup(QWidget):
                     
                     rect = self.rect()
                     pos = self.mapFromGlobal(event.globalPosition().toPoint())
-                    margin = 15
+                    margin = 16
                     
                     on_right = pos.x() >= rect.width() - margin
                     on_bottom = pos.y() >= rect.height() - margin
                     
                     if on_right and on_bottom:
+                        wh = self.windowHandle()
+                        if wh and hasattr(wh, "startSystemResize"):
+                            if wh.startSystemResize(Qt.Edge.RightEdge | Qt.Edge.BottomEdge):
+                                return True
                         self._resize_direction = "both"
+                        return True
                     elif on_right:
+                        wh = self.windowHandle()
+                        if wh and hasattr(wh, "startSystemResize"):
+                            if wh.startSystemResize(Qt.Edge.RightEdge):
+                                return True
                         self._resize_direction = "right"
+                        return True
                     elif on_bottom:
+                        wh = self.windowHandle()
+                        if wh and hasattr(wh, "startSystemResize"):
+                            if wh.startSystemResize(Qt.Edge.BottomEdge):
+                                return True
                         self._resize_direction = "bottom"
+                        return True
                     else:
                         # Allow dragging to move only from the top header area
-                        if pos.y() <= 45:
+                        if pos.y() <= 48:
+                            # Native OS system move: delegates to Windows DWM for buttery smooth 120Hz/60Hz movement
+                            wh = self.windowHandle()
+                            if wh and hasattr(wh, "startSystemMove"):
+                                if wh.startSystemMove():
+                                    return True
                             self._resize_direction = "move"
+                            return True
                         else:
                             self._resize_direction = None
-                            
-                    if self._resize_direction:
-                        return True
             
             elif event.type() == QEvent.Type.MouseMove:
                 pos = self.mapFromGlobal(event.globalPosition().toPoint())
                 rect = self.rect()
-                margin = 15
+                margin = 16
                 
                 if not (event.buttons() & Qt.MouseButton.LeftButton):
                     on_right = pos.x() >= rect.width() - margin
@@ -1493,15 +1673,17 @@ class DarkiFloatingWidget(QWidget):
             self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
             self._is_dragging = False
             self.robot.setCursor(QCursor(Qt.CursorShape.ClosedHandCursor))
+            # Cache active screen geometry during drag to prevent hammering screenAt() every frame
+            screen = QApplication.screenAt(event.globalPosition().toPoint()) or QApplication.primaryScreen()
+            self._cached_screen_geom = screen.availableGeometry() if screen else None
             event.accept()
 
     def mouseMoveEvent(self, event):
         if self._drag_pos and event.buttons() == Qt.MouseButton.LeftButton:
             new_pos = event.globalPosition().toPoint() - self._drag_pos
-            # Clamp widget within active monitor bounds
-            screen = QApplication.screenAt(event.globalPosition().toPoint()) or QApplication.primaryScreen()
-            if screen:
-                geom = screen.availableGeometry()
+            # Clamp widget within active monitor bounds using cached screen geometry
+            if hasattr(self, "_cached_screen_geom") and self._cached_screen_geom:
+                geom = self._cached_screen_geom
                 clamped_x = max(geom.left(), min(new_pos.x(), geom.right() - self.width()))
                 clamped_y = max(geom.top(), min(new_pos.y(), geom.bottom() - self.height()))
                 self.move(clamped_x, clamped_y)
@@ -1521,12 +1703,15 @@ class DarkiFloatingWidget(QWidget):
                 self._toggle_popup()
             self._drag_pos = None
             self._is_dragging = False
+            self._cached_screen_geom = None
             event.accept()
 
     def _toggle_popup(self):
         if self.chat_popup.isVisible():
             self.chat_popup.hide()
         else:
+            if not self.chat_popup.chat_history:
+                self.chat_popup.load_recent_history()
             self._position_popup()
             self.chat_popup.show()
             self.chat_popup.raise_()
@@ -1535,6 +1720,8 @@ class DarkiFloatingWidget(QWidget):
 
     def activate_popup(self):
         """Called by global hotkey listener to show, raise, and focus the DARKI popup."""
+        if not self.chat_popup.chat_history:
+            self.chat_popup.load_recent_history()
         self._position_popup()
         if not self.chat_popup.isVisible():
             self.chat_popup.show()
@@ -1544,39 +1731,48 @@ class DarkiFloatingWidget(QWidget):
 
     def submit_command(self, text: str):
         """Called by live voice session to automatically submit transcribed voice commands."""
+        import time
         if not text or not text.strip():
             return
         self._position_popup()
         if not self.chat_popup.isVisible():
             self.chat_popup.show()
-        self.chat_popup.chat_history.append({"sender": "user", "text": text})
+        self.chat_popup.chat_history.append({"sender": "user", "text": text, "time": time.strftime("%H:%M")})
         self.chat_popup._update_chat_display()
         self._handle_chat(text)
 
     def _position_popup(self):
-        """Position the popup relative to the robot with multi-monitor and DPI bounds safety."""
+        """Position the popup directly above the robot's head so it feels like the robot is speaking."""
         robot_center = self.geometry().center()
         screen = QApplication.screenAt(robot_center) or QApplication.primaryScreen()
         if not screen:
-            self.chat_popup.move(self.pos().x(), self.pos().y() - self.chat_popup.height() - 5)
+            self.chat_popup.move(self.pos().x(), self.pos().y() - self.chat_popup.height() + 80)
             return
 
         geom = screen.availableGeometry()
         popup_w = self.chat_popup.width()
         popup_h = self.chat_popup.height()
 
-        # Preferred position: centered horizontally above the robot
+        # Preferred position: centered horizontally relative to robot
         popup_x = self.x() + (self.width() - popup_w) // 2
-        popup_y = self.y() - popup_h - 10
 
-        # If popup overflows the top of the monitor, place it below the robot
-        if popup_y < geom.top():
-            popup_y = self.y() + self.height() + 10
+        # The robot sprite sits at the bottom of DarkiFloatingWidget (height 280),
+        # with head roughly 140px below the widget's top (self.y() + 130).
+        # We position the popup so its bottom rests directly above the robot's head (6px gap).
+        robot_head_y = self.y() + 130
+        popup_y = robot_head_y - popup_h - 6
+
+        # If popup overflows the top of the monitor, place it below the robot or clamp
+        if popup_y < geom.top() + 8:
+            if self.y() + self.height() + popup_h <= geom.bottom():
+                popup_y = self.y() + self.height() + 6
+            else:
+                popup_y = geom.top() + 8
 
         # Clamp horizontally to active screen bounds
         popup_x = max(geom.left() + 10, min(popup_x, geom.right() - popup_w - 10))
         # Clamp vertically to active screen bounds
-        popup_y = max(geom.top() + 10, min(popup_y, geom.bottom() - popup_h - 10))
+        popup_y = max(geom.top() + 8, min(popup_y, geom.bottom() - popup_h - 8))
 
         self.chat_popup.move(popup_x, popup_y)
 

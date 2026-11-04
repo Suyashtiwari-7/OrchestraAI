@@ -841,21 +841,6 @@ document.addEventListener("DOMContentLoaded", () => {
         
         if (updateLocalState) {
             scrollToBottom();
-        }
-    }
-    
-    // Send option text back to chat
-    window.sendOptionText = function(text) {
-        const input = document.getElementById("chatInput");
-        const btn = document.getElementById("sendMsgBtn");
-        if(input && btn) {
-            input.value = text;
-            btn.click();
-        }
-    };
-
-        // Update local history cache for export utilities
-        if (updateLocalState) {
             chatHistory.push({
                 role: role,
                 content: text,
@@ -866,6 +851,14 @@ document.addEventListener("DOMContentLoaded", () => {
             });
         }
     }
+    
+    // Send option text back to chat
+    window.sendOptionText = function(text) {
+        if (userInput) {
+            userInput.value = text;
+            if (chatForm) chatForm.dispatchEvent(new Event("submit"));
+        }
+    };
 
     // Simple robust Regex Markdown Parser with syntax container
     function parseMarkdown(text) {
@@ -1494,101 +1487,4 @@ document.addEventListener("DOMContentLoaded", () => {
     // Poll telemetry every 5 seconds
     updateTelemetry();
     setInterval(updateTelemetry, 5000);
-
-    // ============================================
-    // Voice Feedback Toggle
-    // ============================================
-    // 🎙️ Live Voice (STT + TTS + Hands-Free STS)
-    // ============================================
-    const micBtn = document.getElementById("mic-btn");
-    const voiceToggleBtn = document.getElementById("voice-toggle-btn");
-    const orbContainer = document.querySelector(".orb-container");
-
-    let isHandsFreeLive = false;
-    let isMicRecording = false;
-    let recognition = null;
-
-    // Initialize Web Speech API if supported
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (SpeechRecognition) {
-        recognition = new SpeechRecognition();
-        recognition.continuous = false;
-        recognition.interimResults = true;
-        recognition.lang = "en-US";
-
-        recognition.onstart = () => {
-            isMicRecording = true;
-            micBtn?.classList.add("recording");
-            orbContainer?.classList.add("listening");
-            orbContainer?.classList.remove("thinking", "speaking");
-            
-            // Send interrupt to silence any previous AI speaking immediately
-            fetch("/api/voice/interrupt", { method: "POST" }).catch(() => {});
-            if ('speechSynthesis' in window) window.speechSynthesis.cancel();
-        };
-
-        recognition.onresult = (event) => {
-            let transcript = "";
-            for (let i = event.resultIndex; i < event.results.length; ++i) {
-                transcript += event.results[i][0].transcript;
-            }
-            if (userInput) userInput.value = transcript;
-        };
-
-        recognition.onerror = (event) => {
-            console.warn("Speech recognition error:", event.error);
-            isMicRecording = false;
-            micBtn?.classList.remove("recording");
-            orbContainer?.classList.remove("listening");
-        };
-
-        recognition.onend = () => {
-            isMicRecording = false;
-            micBtn?.classList.remove("recording");
-            orbContainer?.classList.remove("listening");
-
-            // If user spoke something and in hands-free live mode or non-empty prompt, auto-submit
-            if (userInput && userInput.value.trim().length > 0) {
-                orbContainer?.classList.add("thinking");
-                chatForm?.dispatchEvent(new Event("submit", { cancelable: true }));
-            }
-        };
-    }
-
-    // Mic button click: Dictate text
-    if (micBtn) {
-        micBtn.addEventListener("click", () => {
-            if (!recognition) {
-                alert("Speech recognition is not supported in this browser. Please use Chrome/Edge.");
-                return;
-            }
-            if (isMicRecording) {
-                recognition.stop();
-            } else {
-                try { recognition.start(); } catch (e) { console.error(e); }
-            }
-        });
-    }
-
-    // Toggle Hands-Free Live Voice Mode (Orb click or Voice Toggle Btn)
-    function toggleHandsFreeVoice() {
-        if (!recognition) {
-            alert("Speech recognition is not supported in this browser. Please use Chrome/Edge.");
-            return;
-        }
-        isHandsFreeLive = !isHandsFreeLive;
-        if (voiceToggleBtn) {
-            voiceToggleBtn.title = isHandsFreeLive ? "🎙️ Live Voice: ON" : "🎙️ Hey DARKI: OFF";
-            voiceToggleBtn.classList.toggle("active", isHandsFreeLive);
-        }
-        if (isHandsFreeLive) {
-            try { recognition.start(); } catch (e) { console.error(e); }
-        } else {
-            recognition.stop();
-            orbContainer?.classList.remove("listening", "thinking", "speaking");
-        }
-    }
-
-    if (voiceToggleBtn) voiceToggleBtn.addEventListener("click", toggleHandsFreeVoice);
-    if (orbContainer) orbContainer.addEventListener("click", toggleHandsFreeVoice);
 });
