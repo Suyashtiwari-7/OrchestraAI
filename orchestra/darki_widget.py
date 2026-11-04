@@ -187,11 +187,14 @@ class RobotWidget(QLabel):
             self._movies[path_str] = movie
         return self._movies[path_str]
 
-    def _on_movie_frame(self, frame_no: int):
+    def _update_hover(self):
         import math
         self._tick = (self._tick + 2) % 360
         self._hover_offset = 3.5 * math.sin(math.radians(self._tick))
         self.update()
+
+    def _on_movie_frame(self, frame_no: int):
+        self._update_hover()
 
     def set_state(self, state: str):
         self._state = state

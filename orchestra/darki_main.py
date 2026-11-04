@@ -42,19 +42,26 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-# Configure logging — log to file in headless mode since console is unavailable
-_log_dir = Path.home() / ".orchestra_ai"
-_log_dir.mkdir(parents=True, exist_ok=True)
-_log_file = _log_dir / "darki.log"
+# Configure logging safely — handle file permission issues gracefully
+_handlers = [logging.StreamHandler(sys.stderr)]
+try:
+    _log_dir = Path.home() / ".orchestra_ai"
+    _log_dir.mkdir(parents=True, exist_ok=True)
+    _log_file = _log_dir / "darki.log"
+    _handlers.insert(0, logging.FileHandler(str(_log_file), encoding="utf-8"))
+except Exception:
+    try:
+        _alt_dir = PROJECT_ROOT / "output"
+        _alt_dir.mkdir(parents=True, exist_ok=True)
+        _handlers.insert(0, logging.FileHandler(str(_alt_dir / "darki.log"), encoding="utf-8"))
+    except Exception:
+        pass
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
     datefmt="%H:%M:%S",
-    handlers=[
-        logging.FileHandler(str(_log_file), encoding="utf-8"),
-        logging.StreamHandler(sys.stderr),  # safe now — guaranteed not None
-    ],
+    handlers=_handlers,
 )
 logger = logging.getLogger("orchestra.darki")
 

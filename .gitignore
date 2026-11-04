@@ -47,6 +47,7 @@ output/images/*
 *.db
 output/*.db
 output/*.json
+output/*.log
 
 # Tests
 .pytest_cache/
