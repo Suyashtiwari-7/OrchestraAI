@@ -151,18 +151,18 @@ class RouteConfig:
 
 ROUTING_TABLE: dict[TaskType, RouteConfig] = {
     TaskType.DEEP_REASONING: RouteConfig(
-        primary="nim-deepseek",
-        fallback="gemini-flash",
+        primary="gemini-flash",
+        fallback="groq-llama",
         description="Complex analysis, math, logic, multi-step reasoning",
     ),
     TaskType.CODE_GENERATION: RouteConfig(
-        primary="nim-deepseek",
-        fallback="gemini-flash",
+        primary="gemini-flash",
+        fallback="groq-llama",
         description="Write, debug, explain, or review code",
     ),
     TaskType.CREATIVE: RouteConfig(
-        primary="nim-llama",
-        fallback="gemini-flash",
+        primary="gemini-flash",
+        fallback="groq-llama",
         description="Brainstorming, creative writing, content generation",
     ),
     TaskType.FAST_UTILITY: RouteConfig(

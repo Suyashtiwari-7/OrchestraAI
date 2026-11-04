@@ -84,8 +84,16 @@ class TaskClassifier:
     """
 
     def __init__(self):
-        """Initialize the classifier with Groq (primary), NVIDIA NIM, and Ollama clients."""
-        # Primary: Groq (ultra-fast classification <200ms)
+        """Initialize the classifier with Gemini (ultra-fast & reliable), Groq, NVIDIA NIM, and Ollama clients."""
+        # Gemini provider (ultra-fast ~200ms classification)
+        gemini_key = api_keys.get_key(ProviderName.GEMINI)
+        if gemini_key:
+            from .providers.gemini_provider import GeminiProvider
+            self._gemini_provider = GeminiProvider(api_key=gemini_key)
+        else:
+            self._gemini_provider = None
+
+        # Groq
         groq_key = api_keys.get_key(ProviderName.GROQ)
         if groq_key:
             self._groq_provider = GroqProvider(api_key=groq_key)
@@ -255,7 +263,21 @@ class TaskClassifier:
                 context_str = " | ".join(recent_turns)
                 prompt = f"Recent conversation context: [{context_str}]\n\nClassify this new user input:\n\n{text}"
 
-        # Primary: Groq (ultra-fast)
+        # Primary: Gemini Flash (fast, active, highly reliable ~200ms)
+        if self._gemini_provider:
+            try:
+                result = self._gemini_provider.generate_text(
+                    prompt=prompt,
+                    model_id="gemini-flash",
+                    system_prompt=CLASSIFIER_SYSTEM_PROMPT,
+                    max_tokens=120,
+                    temperature=0.1,
+                )
+                return self._parse_classification(result.content, text)
+            except Exception:
+                pass
+
+        # Alternative: Groq (ultra-fast)
         if self._groq_provider:
             try:
                 result = self._groq_provider.generate_text(
@@ -300,7 +322,7 @@ class TaskClassifier:
         return ClassificationResult(
             task_type=TaskType.GENERAL,
             confidence=0.3,
-            reasoning="All classifiers (Groq, NVIDIA NIM, Ollama) failed/unavailable — defaulting to general.",
+            reasoning="All classifiers (Gemini, Groq, NVIDIA NIM, Ollama) failed/unavailable — defaulting to general.",
             raw_input=text,
         )
 
