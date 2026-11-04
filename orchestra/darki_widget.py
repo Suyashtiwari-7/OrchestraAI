@@ -174,6 +174,7 @@ class RobotWidget(QLabel):
 
         # Frame animation variables for transparent Animated WebP
         self._movies = {}
+        self._frame_cache = {}
         self._anim_timer = QTimer(self)
         self._anim_timer.timeout.connect(self.update)
         self._anim_timer.start(16)  # High-frequency 60 FPS update timer
@@ -275,13 +276,34 @@ class RobotWidget(QLabel):
         scaled = None
         if webp_file.exists():
             movie = self._get_movie(webp_file)
-            pixmap = movie.currentPixmap()
-            if not pixmap.isNull():
-                scaled = pixmap.scaled(s - 10, s - 10, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            frame_no = movie.currentFrameNumber()
+            cache_key = (str(webp_file), frame_no)
+            if cache_key in self._frame_cache:
+                scaled = self._frame_cache[cache_key]
+            else:
+                pixmap = movie.currentPixmap()
+                if not pixmap.isNull():
+                    scaled = pixmap.scaled(s - 10, s - 10, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                    # Real-time green-screen chroma key removal
+                    from PyQt6.QtGui import QImage
+                    img = scaled.toImage().convertToFormat(QImage.Format.Format_ARGB32)
+                    c = img.pixelColor(0, 0)
+                    if c.alpha() > 80 and c.green() > 45 and c.green() > c.red() * 1.05 and c.green() > c.blue() * 1.05:
+                        try:
+                            import numpy as np
+                            ptr = img.bits()
+                            ptr.setsize(img.sizeInBytes())
+                            w, h = img.width(), img.height()
+                            arr = np.frombuffer(ptr, np.uint8).reshape((h, w, 4))
+                            b, g, r = arr[:,:,0], arr[:,:,1], arr[:,:,2]
+                            g_mask = (g > 48) & (g > r.astype(int) * 1.05) & (g > b.astype(int) * 1.05)
+                            arr[g_mask, 3] = 0
+                            scaled = QPixmap.fromImage(img)
+                        except Exception:
+                            pass
+                    self._frame_cache[cache_key] = scaled
             
         if scaled:
-
-            
             px_x = cx - scaled.width() // 2
             px_y = self.height() - scaled.height() + int(y_offset)
             painter.drawPixmap(px_x, px_y, scaled)
@@ -447,26 +469,23 @@ class ChatBubblePopup(QWidget):
 
         card_layout.addLayout(header)
 
-        # Chat history display (scrollable rich text)
-        self.chat_display = QTextBrowser()
-        self.chat_display.setOpenExternalLinks(True)
-        self.chat_display.setStyleSheet("""
-            QTextBrowser {
+        # Chat scroll area (native iOS-style chat bubbles matching reference image)
+        self.scroll_area = QScrollArea()
+        self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll_area.setStyleSheet("""
+            QScrollArea {
                 background: transparent;
                 border: none;
-                color: #e2e8f0;
-                font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif;
-                font-size: 13px;
-                padding: 2px;
             }
             QScrollBar:vertical {
                 background: transparent;
-                width: 6px;
+                width: 5px;
                 margin: 0px;
             }
             QScrollBar::handle:vertical {
-                background: rgba(255, 255, 255, 0.15);
-                border-radius: 3px;
+                background: rgba(255, 255, 255, 0.16);
+                border-radius: 2px;
                 min-height: 20px;
             }
             QScrollBar::handle:vertical:hover {
@@ -475,8 +494,20 @@ class ChatBubblePopup(QWidget):
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
                 height: 0px;
             }
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+                background: none;
+            }
         """)
-        card_layout.addWidget(self.chat_display)
+
+        self.scroll_container = QWidget()
+        self.scroll_container.setStyleSheet("background: transparent;")
+        self.scroll_layout = QVBoxLayout(self.scroll_container)
+        self.scroll_layout.setContentsMargins(4, 4, 4, 4)
+        self.scroll_layout.setSpacing(10)
+        self.scroll_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.scroll_area.setWidget(self.scroll_container)
+
+        card_layout.addWidget(self.scroll_area)
 
         # Quick reply pills / interactive options container (for HYBRID form-filling & clarifications)
         self.options_container = QWidget()
@@ -754,138 +785,175 @@ class ChatBubblePopup(QWidget):
             self.input_field.setFocus()
 
     def _update_chat_display(self):
-        import html as pyhtml
         import time
 
-        chat_items_html = ""
+        # Clear existing rows from scroll layout
+        while self.scroll_layout.count():
+            item = self.scroll_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+            elif item.layout():
+                sub = item.layout()
+                while sub.count():
+                    sub_item = sub.takeAt(0)
+                    if sub_item.widget():
+                        sub_item.widget().deleteLater()
+
+        if not self.chat_history:
+            return
+
+        # 1. Date header badge (Today) centered exactly as in reference image
+        date_row = QHBoxLayout()
+        date_row.setContentsMargins(0, 4, 0, 8)
+        date_lbl = QLabel("Today")
+        date_lbl.setStyleSheet("""
+            background: rgba(255, 255, 255, 0.08);
+            color: #94a3b8;
+            font-size: 11px;
+            font-weight: 600;
+            padding: 3px 12px;
+            border-radius: 10px;
+            font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
+        """)
+        date_row.addStretch()
+        date_row.addWidget(date_lbl)
+        date_row.addStretch()
+        self.scroll_layout.addLayout(date_row)
+
+        max_bubble_w = max(200, int((self.width() - 40) * 0.78))
+
+        # 2. Add message bubbles
         for msg in self.chat_history:
             sender = msg.get("sender", "bot")
-            text_val = pyhtml.escape(msg.get("text", "")).replace("\n", "<br>")
+            text_val = msg.get("text", "")
             timestamp = msg.get("time") or time.strftime("%H:%M")
             is_loading = msg.get("is_loading", False)
 
             if is_loading:
-                chat_items_html += '''
-                <div class="msg-box">
-                  <div class="bubble bot-bubble typing-bubble">
-                    <span class="typing-dot">●</span> <span class="typing-dot">●</span> <span class="typing-dot">●</span>
-                  </div>
-                  <div class="clear"></div>
-                </div>
-                '''
+                # Left-aligned animated typing indicator
+                row = QHBoxLayout()
+                row.setContentsMargins(4, 2, 4, 2)
+                row.setSpacing(0)
+
+                bubble = QFrame()
+                bubble.setObjectName("TypingBubble")
+                bubble.setStyleSheet("""
+                    QFrame#TypingBubble {
+                        background-color: rgba(48, 56, 70, 0.88);
+                        border: 1px solid rgba(255, 255, 255, 0.08);
+                        border-radius: 16px;
+                    }
+                """)
+                bl = QHBoxLayout(bubble)
+                bl.setContentsMargins(14, 8, 14, 8)
+                dots = QLabel("●  ●  ●")
+                dots.setStyleSheet("background: transparent; color: #94a3b8; font-size: 9px; font-weight: bold;")
+                bl.addWidget(dots)
+
+                row.addWidget(bubble)
+                row.addStretch(1)
+                self.scroll_layout.addLayout(row)
+
             elif sender == "user":
-                chat_items_html += f'''
-                <div class="msg-box">
-                  <div class="bubble user-bubble">
-                    <span class="bubble-text">{text_val}</span>
-                    <span class="time-stamp user-time">{timestamp}</span>
-                  </div>
-                  <div class="clear"></div>
-                </div>
-                '''
+                # Right-aligned user bubble with bottom-right tail
+                row = QHBoxLayout()
+                row.setContentsMargins(4, 3, 4, 3)
+                row.setSpacing(0)
+                row.addStretch(1)
+
+                bubble = QFrame()
+                bubble.setObjectName("UserBubble")
+                bubble.setMaximumWidth(max_bubble_w)
+                bubble.setStyleSheet("""
+                    QFrame#UserBubble {
+                        background-color: rgba(72, 83, 102, 0.90);
+                        border: 1px solid rgba(255, 255, 255, 0.12);
+                        border-top-left-radius: 18px;
+                        border-top-right-radius: 18px;
+                        border-bottom-left-radius: 18px;
+                        border-bottom-right-radius: 4px;
+                    }
+                """)
+                bl = QVBoxLayout(bubble)
+                bl.setContentsMargins(12, 8, 12, 6)
+                bl.setSpacing(2)
+
+                txt = QLabel(text_val)
+                txt.setWordWrap(True)
+                txt.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                txt.setStyleSheet("""
+                    background: transparent;
+                    color: #ffffff;
+                    font-size: 13px;
+                    font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
+                    line-height: 1.35;
+                """)
+                bl.addWidget(txt)
+
+                t_row = QHBoxLayout()
+                t_row.setContentsMargins(0, 0, 0, 0)
+                t_row.addStretch()
+                time_lbl = QLabel(timestamp)
+                time_lbl.setStyleSheet("background: transparent; color: #cbd5e1; font-size: 10px; font-family: 'Segoe UI', sans-serif;")
+                t_row.addWidget(time_lbl)
+                bl.addLayout(t_row)
+
+                row.addWidget(bubble)
+                self.scroll_layout.addLayout(row)
+
             else:
-                chat_items_html += f'''
-                <div class="msg-box">
-                  <div class="bubble bot-bubble">
-                    <span class="bubble-text">{text_val}</span>
-                    <span class="time-stamp bot-time">{timestamp}</span>
-                  </div>
-                  <div class="clear"></div>
-                </div>
-                '''
+                # Left-aligned assistant bubble with bottom-left tail
+                row = QHBoxLayout()
+                row.setContentsMargins(4, 3, 4, 3)
+                row.setSpacing(0)
 
-        today_divider = ""
-        if self.chat_history:
-            today_divider = '<div class="date-divider"><span>Today</span></div>'
+                bubble = QFrame()
+                bubble.setObjectName("BotBubble")
+                bubble.setMaximumWidth(max_bubble_w)
+                bubble.setStyleSheet("""
+                    QFrame#BotBubble {
+                        background-color: rgba(48, 56, 70, 0.90);
+                        border: 1px solid rgba(255, 255, 255, 0.08);
+                        border-top-left-radius: 18px;
+                        border-top-right-radius: 18px;
+                        border-bottom-right-radius: 18px;
+                        border-bottom-left-radius: 4px;
+                    }
+                """)
+                bl = QVBoxLayout(bubble)
+                bl.setContentsMargins(12, 8, 12, 6)
+                bl.setSpacing(2)
 
-        html = f"""
-        <html>
-        <head>
-        <style>
-          body {{
-            background-color: transparent;
-            margin: 0;
-            padding: 4px 6px;
-            font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif;
-          }}
-          .date-divider {{
-            text-align: center;
-            margin: 8px 0 12px 0;
-          }}
-          .date-divider span {{
-            color: #94a3b8;
-            font-size: 11px;
-            font-weight: 600;
-            letter-spacing: 0.4px;
-            background: rgba(255, 255, 255, 0.06);
-            padding: 3px 12px;
-            border-radius: 10px;
-          }}
-          .msg-box {{
-            margin: 8px 0px;
-            width: 100%;
-          }}
-          .bubble {{
-            padding: 9px 13px 7px 13px;
-            display: inline-block;
-            max-width: 82%;
-            line-height: 1.45;
-            font-size: 13px;
-          }}
-          .user-bubble {{
-            background-color: rgba(68, 79, 98, 0.90);
-            border: 1px solid rgba(255, 255, 255, 0.12);
-            color: #ffffff;
-            float: right;
-            border-radius: 18px 18px 4px 18px;
-          }}
-          .bot-bubble {{
-            background-color: rgba(45, 52, 65, 0.92);
-            border: 1px solid rgba(255, 255, 255, 0.08);
-            color: #f1f5f9;
-            float: left;
-            border-radius: 18px 18px 18px 4px;
-          }}
-          .typing-bubble {{
-            padding: 8px 14px;
-            border-radius: 16px;
-            background-color: rgba(45, 52, 65, 0.85);
-          }}
-          .typing-dot {{
-            font-size: 8px;
-            color: #94a3b8;
-            margin: 0 1px;
-          }}
-          .bubble-text {{
-            display: inline;
-          }}
-          .time-stamp {{
-            font-size: 10px;
-            margin-left: 8px;
-            vertical-align: bottom;
-            white-space: nowrap;
-          }}
-          .user-time {{
-            color: #cbd5e1;
-          }}
-          .bot-time {{
-            color: #94a3b8;
-          }}
-          .clear {{
-            clear: both;
-          }}
-        </style>
-        </head>
-        <body>
-          {today_divider}
-          {chat_items_html}
-        </body>
-        </html>
-        """
-        self.chat_display.setHtml(html)
-        scrollbar = self.chat_display.verticalScrollBar()
-        if scrollbar:
-            scrollbar.setValue(scrollbar.maximum())
+                txt = QLabel(text_val)
+                txt.setWordWrap(True)
+                txt.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                txt.setStyleSheet("""
+                    background: transparent;
+                    color: #f1f5f9;
+                    font-size: 13px;
+                    font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
+                    line-height: 1.35;
+                """)
+                bl.addWidget(txt)
+
+                t_row = QHBoxLayout()
+                t_row.setContentsMargins(0, 0, 0, 0)
+                t_row.addStretch()
+                time_lbl = QLabel(timestamp)
+                time_lbl.setStyleSheet("background: transparent; color: #94a3b8; font-size: 10px; font-family: 'Segoe UI', sans-serif;")
+                t_row.addWidget(time_lbl)
+                bl.addLayout(t_row)
+
+                row.addWidget(bubble)
+                row.addStretch(1)
+                self.scroll_layout.addLayout(row)
+
+        QTimer.singleShot(25, self._scroll_to_bottom)
+
+    def _scroll_to_bottom(self):
+        sb = self.scroll_area.verticalScrollBar()
+        if sb:
+            sb.setValue(sb.maximum())
 
     def eventFilter(self, obj, event):
         if obj == self.card:
@@ -1757,10 +1825,10 @@ class DarkiFloatingWidget(QWidget):
         popup_x = self.x() + (self.width() - popup_w) // 2
 
         # The robot sprite sits at the bottom of DarkiFloatingWidget (height 280),
-        # with head roughly 140px below the widget's top (self.y() + 130).
-        # We position the popup so its bottom rests directly above the robot's head (6px gap).
-        robot_head_y = self.y() + 130
-        popup_y = robot_head_y - popup_h - 6
+        # with its visible head roughly at self.y() + 168.
+        # We position the popup so its bottom rests directly on the robot's head (2px gap).
+        robot_head_y = self.y() + 168
+        popup_y = robot_head_y - popup_h - 2
 
         # If popup overflows the top of the monitor, place it below the robot or clamp
         if popup_y < geom.top() + 8:
