@@ -229,15 +229,31 @@ class CustomKeysManager:
         self._keys: List[CustomKeyEntry] = []
         self.load()
 
+    def _read_env_dict(self) -> Dict[str, str]:
+        """Read .env file directly from disk into key-value dictionary."""
+        env_map = {}
+        if self.env_path.exists():
+            try:
+                for line in self.env_path.read_text(encoding="utf-8").splitlines():
+                    line_clean = line.strip()
+                    if line_clean and not line_clean.startswith("#") and "=" in line_clean:
+                        k, v = line_clean.split("=", 1)
+                        env_map[k.strip()] = v.strip()
+            except Exception as e:
+                logger.error(f"Error reading .env: {e}")
+        return env_map
+
     def load(self):
-        """Load prioritized custom keys from JSON config or seed from .env."""
+        """Load prioritized custom keys from JSON config and merge any keys present in .env."""
+        existing_keys_by_val = {}
         if self.config_path.exists():
             try:
                 data = json.loads(self.config_path.read_text(encoding="utf-8"))
                 if isinstance(data, list):
-                    loaded = []
                     for idx, item in enumerate(data):
                         raw_key = item.get("key", "").strip()
+                        if not raw_key:
+                            continue
                         det = detect_provider(raw_key)
                         provider = item.get("provider") or det["provider"]
                         entry = CustomKeyEntry(
@@ -249,53 +265,40 @@ class CustomKeysManager:
                             icon=det["icon"],
                             is_active=item.get("is_active", True),
                         )
-                        loaded.append(entry)
-                    # Sort by priority ascending
-                    loaded.sort(key=lambda x: x.priority)
-                    self._keys = loaded
-                    return
+                        existing_keys_by_val[raw_key] = entry
             except Exception as e:
                 logger.error(f"Error reading custom_api_keys.json: {e}")
 
-        # Fallback: Seed initial list from .env
-        self._seed_from_env()
-
-    def _seed_from_env(self):
-        """Seed the custom keys list from current .env variables in logical priority order."""
+        # Always inspect .env file directly so manual edits by developers in .env sync automatically!
+        env_map = self._read_env_dict()
         seed_order = [
             ("GEMINI_API_KEY", "gemini"),
             ("GROQ_API_KEY", "groq"),
             ("NVIDIA_NIM_API_KEY", "nvidia_nim"),
         ]
-        self._keys = []
-        priority = 1
         for env_var, fallback_prov in seed_order:
-            val = os.getenv(env_var, "").strip()
+            val = env_map.get(env_var, "").strip()
             if val and not val.startswith("your_") and val != "nvapi-...":
-                det = detect_provider(val)
-                prov = det["provider"] if det["provider"] != "unknown" else fallback_prov
-                self._keys.append(CustomKeyEntry(
-                    id=f"key_{priority}",
-                    key=val,
-                    provider=prov,
-                    priority=priority,
-                    display_name=det["display_name"],
-                    icon=det["icon"],
-                    is_active=True,
-                ))
-                priority += 1
+                if val not in existing_keys_by_val:
+                    det = detect_provider(val)
+                    prov = det["provider"] if det["provider"] != "unknown" else fallback_prov
+                    entry = CustomKeyEntry(
+                        id=f"key_{len(existing_keys_by_val) + 1}",
+                        key=val,
+                        provider=prov,
+                        priority=len(existing_keys_by_val) + 1,
+                        display_name=det["display_name"],
+                        icon=det["icon"],
+                        is_active=True,
+                    )
+                    existing_keys_by_val[val] = entry
 
-        # If empty, add at least one blank slot
-        if not self._keys:
-            self._keys.append(CustomKeyEntry(
-                id="key_1",
-                key="",
-                provider="gemini",
-                priority=1,
-                display_name="Google Gemini",
-                icon="✨",
-                is_active=True,
-            ))
+        loaded = list(existing_keys_by_val.values())
+        loaded.sort(key=lambda x: x.priority)
+        for idx, entry in enumerate(loaded):
+            entry.priority = idx + 1
+
+        self._keys = loaded
         self._save_config()
 
     def _save_config(self):
@@ -308,23 +311,24 @@ class CustomKeysManager:
             logger.error(f"Failed to save custom_api_keys.json: {e}")
 
     def get_keys(self, masked: bool = False) -> List[Dict[str, Any]]:
-        """Return list of keys in priority order."""
+        """Return list of keys in priority order, freshly synced with .env."""
+        self.load()
         self._keys.sort(key=lambda x: x.priority)
         return [k.to_dict(masked=masked) for k in self._keys]
 
     def save_keys(self, entries: List[Dict[str, Any]]) -> List[str]:
         """
         Update the custom prioritized keys list, persist to JSON,
-        and synchronize the highest priority key for each provider into .env.
+        and synchronize with .env (including deleting removed keys from .env).
         """
         updated_providers = set()
         new_list: List[CustomKeyEntry] = []
 
         for idx, item in enumerate(entries):
             raw_key = (item.get("key") or "").strip()
-            # If masked value was sent back unchanged, keep the existing key
+            # If masked value was sent back unchanged, restore the existing unmasked key
             if "••••" in raw_key:
-                existing = next((k for k in self._keys if k.id == item.get("id")), None)
+                existing = next((k for k in self._keys if k.id == item.get("id") or k.priority == int(item.get("priority", 0))), None)
                 if existing:
                     raw_key = existing.key
 
@@ -363,28 +367,33 @@ class CustomKeysManager:
         return list(updated_providers)
 
     def _sync_to_env(self):
-        """Sync top priority keys for each provider to .env file and os.environ."""
+        """Sync top priority keys for each provider to .env file, removing deleted keys."""
         best_gemini = next((k.key for k in self._keys if k.provider == "gemini" and k.key), None)
         best_groq = next((k.key for k in self._keys if k.provider == "groq" and k.key), None)
         best_nvidia = next((k.key for k in self._keys if k.provider == "nvidia_nim" and k.key), None)
 
-        env_map = {}
-        if self.env_path.exists():
-            for line in self.env_path.read_text(encoding="utf-8").splitlines():
-                line_clean = line.strip()
-                if line_clean and not line_clean.startswith("#") and "=" in line_clean:
-                    k, v = line_clean.split("=", 1)
-                    env_map[k.strip()] = v.strip()
+        env_map = self._read_env_dict()
 
         if best_gemini:
             env_map["GEMINI_API_KEY"] = best_gemini
             os.environ["GEMINI_API_KEY"] = best_gemini
+        else:
+            env_map["GEMINI_API_KEY"] = ""
+            os.environ.pop("GEMINI_API_KEY", None)
+
         if best_groq:
             env_map["GROQ_API_KEY"] = best_groq
             os.environ["GROQ_API_KEY"] = best_groq
+        else:
+            env_map["GROQ_API_KEY"] = ""
+            os.environ.pop("GROQ_API_KEY", None)
+
         if best_nvidia:
             env_map["NVIDIA_NIM_API_KEY"] = best_nvidia
             os.environ["NVIDIA_NIM_API_KEY"] = best_nvidia
+        else:
+            env_map["NVIDIA_NIM_API_KEY"] = ""
+            os.environ.pop("NVIDIA_NIM_API_KEY", None)
 
         out_lines = [
             "# ============================================",

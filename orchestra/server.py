@@ -340,12 +340,12 @@ def get_api_keys():
 
     return {
         "custom_keys": keys_list,
-        "nvidia_nim_configured": bool(api_keys.nvidia_nim_api_key),
-        "groq_configured": bool(api_keys.groq_api_key),
-        "gemini_configured": bool(api_keys.gemini_api_key),
-        "nvidia_nim_masked": mask_key(api_keys.nvidia_nim_api_key),
-        "groq_masked": mask_key(api_keys.groq_api_key),
-        "gemini_masked": mask_key(api_keys.gemini_api_key),
+        "nvidia_nim_configured": bool(api_keys.nvidia_nim),
+        "groq_configured": bool(api_keys.groq),
+        "gemini_configured": bool(api_keys.gemini),
+        "nvidia_nim_masked": mask_key(api_keys.nvidia_nim),
+        "groq_masked": mask_key(api_keys.groq),
+        "gemini_masked": mask_key(api_keys.gemini),
     }
 
 @app.post("/api/keys")
@@ -383,21 +383,21 @@ def save_api_keys(req: SaveKeysRequest):
                 
         if req.nvidia_nim_api_key is not None and req.nvidia_nim_api_key.strip():
             val = req.nvidia_nim_api_key.strip()
-            api_keys.nvidia_nim_api_key = val
+            api_keys.nvidia_nim = val
             key_dict["NVIDIA_NIM_API_KEY"] = val
             os.environ["NVIDIA_NIM_API_KEY"] = val
             updated.append("NVIDIA NIM")
             
         if req.groq_api_key is not None and req.groq_api_key.strip():
             val = req.groq_api_key.strip()
-            api_keys.groq_api_key = val
+            api_keys.groq = val
             key_dict["GROQ_API_KEY"] = val
             os.environ["GROQ_API_KEY"] = val
             updated.append("Groq")
             
         if req.gemini_api_key is not None and req.gemini_api_key.strip():
             val = req.gemini_api_key.strip()
-            api_keys.gemini_api_key = val
+            api_keys.gemini = val
             key_dict["GEMINI_API_KEY"] = val
             os.environ["GEMINI_API_KEY"] = val
             updated.append("Gemini")
@@ -426,9 +426,9 @@ def save_api_keys(req: SaveKeysRequest):
         "message": f"Successfully updated {', '.join(updated) if updated else 'keys'} in priority order!",
         "custom_keys": custom_keys_manager.get_keys(masked=True),
         "configured": {
-            "nvidia_nim": bool(api_keys.nvidia_nim_api_key),
-            "groq": bool(api_keys.groq_api_key),
-            "gemini": bool(api_keys.gemini_api_key),
+            "nvidia_nim": bool(api_keys.nvidia_nim),
+            "groq": bool(api_keys.groq),
+            "gemini": bool(api_keys.gemini),
         }
     }
 

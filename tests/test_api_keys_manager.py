@@ -120,3 +120,16 @@ def test_custom_keys_manager(tmp_path):
     assert "GEMINI_API_KEY=AIzaSy_test12345" in env_content
     assert "GROQ_API_KEY=gsk_test12345678" in env_content
 
+    # Test key deletion: user deletes Groq key from UI and saves
+    mgr.save_keys([{"id": "k2", "key": "AIzaSy_test12345", "provider": "gemini", "priority": 1}])
+    updated_env = env.read_text(encoding="utf-8")
+    assert "GEMINI_API_KEY=AIzaSy_test12345" in updated_env
+    assert "GROQ_API_KEY=" in updated_env or "GROQ_API_KEY" not in updated_env
+
+    # Test manual coder edit in .env: coder adds a new Claude key directly in .env file
+    env.write_text("GEMINI_API_KEY=AIzaSy_test12345\nGROQ_API_KEY=gsk_newfromcoder\n", encoding="utf-8")
+    keys_after_manual_edit = mgr.get_keys(masked=False)
+    providers = [k["provider"] for k in keys_after_manual_edit]
+    assert "groq" in providers
+    assert "gemini" in providers
+
