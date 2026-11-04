@@ -70,41 +70,27 @@
             <!-- Collapsible System Panels -->
             <div class="sidebar-collapsibles">
                 <details class="sidebar-accordion" open>
-                    <summary>🔑 API Key Configuration</summary>
+                    <summary class="api-summary-header">
+                        <span>🔑 Custom API Keys</span>
+                        <button type="button" id="btn-add-key-header" class="btn-add-key-icon" title="Add API Key">+</button>
+                    </summary>
                     <div class="accordion-content">
                         <div class="api-keys-manager">
-                            <div class="api-key-slot">
-                                <label for="input-nvidia-key" class="api-key-label">
-                                    <span>⚡ NVIDIA NIM (Llama 3.3 / DeepSeek R1)</span>
-                                </label>
-                                <div class="api-key-input-wrapper">
-                                    <input type="password" id="input-nvidia-key" class="api-key-field" placeholder="nvapi-..." autocomplete="off">
-                                    <button type="button" class="btn-toggle-key" data-target="input-nvidia-key" title="Show/Hide Key">👁️</button>
-                                </div>
+                            <div class="api-keys-subtext">
+                                Paste any API key below. Provider is automatically detected with priority failover.
                             </div>
 
-                            <div class="api-key-slot">
-                                <label for="input-groq-key" class="api-key-label">
-                                    <span>⚡ Groq (Fast Inference & Utility)</span>
-                                </label>
-                                <div class="api-key-input-wrapper">
-                                    <input type="password" id="input-groq-key" class="api-key-field" placeholder="gsk_..." autocomplete="off">
-                                    <button type="button" class="btn-toggle-key" data-target="input-groq-key" title="Show/Hide Key">👁️</button>
-                                </div>
+                            <!-- Dynamic Prioritized Keys List -->
+                            <div id="custom-keys-list" class="custom-keys-list">
+                                <!-- Populated dynamically by app.js -->
                             </div>
 
-                            <div class="api-key-slot">
-                                <label for="input-gemini-key" class="api-key-label">
-                                    <span>🎨 Google Gemini (Imagen 3)</span>
-                                </label>
-                                <div class="api-key-input-wrapper">
-                                    <input type="password" id="input-gemini-key" class="api-key-field" placeholder="AIzaSy..." autocomplete="off">
-                                    <button type="button" class="btn-toggle-key" data-target="input-gemini-key" title="Show/Hide Key">👁️</button>
-                                </div>
-                            </div>
+                            <button type="button" id="btn-add-custom-key" class="btn-add-custom-key">
+                                ➕ Add Another Key
+                            </button>
 
                             <button id="btn-save-api-keys" class="btn-save-keys">
-                                💾 Save API Keys
+                                💾 Save & Apply Priority
                             </button>
                             <div id="api-keys-feedback" class="api-keys-feedback hidden"></div>
                         </div>

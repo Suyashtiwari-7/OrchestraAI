@@ -1980,6 +1980,9 @@ class DarkiFloatingWidget(QWidget):
             
         # If it's a normal response (no pending actions)
         options = data.get("options", [])
+        api_alert = data.get("api_alert")
+        if api_alert and not content.startswith("⚠️"):
+            content = f"⚠️ {api_alert}\n\n{content}"
         self.chat_popup.set_response(content, options=options)
         self.robot.set_state("success")
 

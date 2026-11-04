@@ -1,0 +1,122 @@
+"""
+Unit tests for Custom API Keys Manager and Rate-Limited Alert Tracker.
+"""
+
+import time
+import pytest
+from pathlib import Path
+from orchestra.api_keys_manager import (
+    detect_provider,
+    mask_api_key,
+    ApiKeyAlertTracker,
+    CustomKeysManager,
+    CustomKeyEntry,
+    MAX_ALERTS_PER_DAY,
+    MIN_ALERT_INTERVAL_SECONDS,
+)
+
+
+def test_detect_provider():
+    # Gemini
+    assert detect_provider("AIzaSyD-abc12345")["provider"] == "gemini"
+    assert detect_provider("AQ.Ab8RN6JpIQRz9dpHgf")["provider"] == "gemini"
+    assert detect_provider("ya29.sample")["provider"] == "gemini"
+
+    # Groq
+    assert detect_provider("gsk_sample1234567890abcdef")["provider"] == "groq"
+
+    # NVIDIA NIM
+    assert detect_provider("nvapi-sample1234567890abcdef")["provider"] == "nvidia_nim"
+
+    # Claude / Anthropic
+    assert detect_provider("sk-ant-api03-sample")["provider"] == "claude"
+
+    # OpenRouter
+    assert detect_provider("sk-or-v1-sample")["provider"] == "openrouter"
+
+    # OpenAI / Compatible
+    assert detect_provider("sk-proj-sample123456789012345")["provider"] == "openai"
+    assert detect_provider("sk-abcdef123456789012345678")["provider"] == "openai"
+
+    # Ollama
+    assert detect_provider("http://localhost:11434")["provider"] == "ollama"
+
+    # Unknown / Custom
+    assert detect_provider("some_custom_random_token")["provider"] == "custom"
+    assert detect_provider("")["provider"] == "unknown"
+
+
+def test_mask_api_key():
+    assert mask_api_key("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") == "gsk_••••••••••••VBez"
+    assert mask_api_key("short") == ""
+    assert mask_api_key("") == ""
+
+
+def test_alert_tracker_rate_limit(tmp_path):
+    storage = tmp_path / "test_alerts.json"
+    tracker = ApiKeyAlertTracker(storage_path=storage)
+
+    # First alert should succeed
+    msg1 = tracker.record_alert("groq", "401 Unauthorized invalid api key")
+    assert msg1 is not None
+    assert "Your Groq API key is not working" in msg1
+    assert "401 Invalid Key" in msg1
+
+    # Immediate second alert for same provider should be suppressed due to min interval
+    msg2 = tracker.record_alert("groq", "401 Unauthorized invalid api key")
+    assert msg2 is None, "Should suppress alert within min interval"
+
+    # A different provider should be allowed
+    gemini_msg = tracker.record_alert("gemini", "403 quota exceeded")
+    assert gemini_msg is not None
+    assert "Your Google Gemini API key is not working" in gemini_msg
+
+    # Advance fake time by 2.1 hours for groq (simulate 4 alerts spaced out)
+    # Manually populate 4 historical alerts in the last 24h
+    now = time.time()
+    tracker._history["groq"] = [
+        {"timestamp": now - 3600 * 7, "reason": "err 1", "message": "msg 1"},
+        {"timestamp": now - 3600 * 5, "reason": "err 2", "message": "msg 2"},
+        {"timestamp": now - 3600 * 3, "reason": "err 3", "message": "msg 3"},
+        {"timestamp": now - 3600 * 1, "reason": "err 4", "message": "msg 4"},
+    ]
+    tracker._save_history()
+
+    # 5th alert should be rejected even if interval passed
+    assert not tracker.should_alert("groq")
+    msg5 = tracker.record_alert("groq", "401 Unauthorized")
+    assert msg5 is None, "Should limit to max 4 alerts per day"
+
+    # Reset provider clears history
+    tracker.reset_provider("groq")
+    assert tracker.should_alert("groq")
+
+
+def test_custom_keys_manager(tmp_path):
+    cfg = tmp_path / "custom_keys.json"
+    env = tmp_path / ".env"
+    env.write_text("FOO=bar\n", encoding="utf-8")
+
+    mgr = CustomKeysManager(config_path=cfg, env_path=env)
+    entries = [
+        {"id": "k1", "key": "gsk_test12345678", "provider": "groq", "priority": 2},
+        {"id": "k2", "key": "AIzaSy_test12345", "provider": "gemini", "priority": 1},
+    ]
+
+    updated = mgr.save_keys(entries)
+    assert "gemini" in updated
+    assert "groq" in updated
+
+    loaded_keys = mgr.get_keys(masked=False)
+    assert len(loaded_keys) == 2
+    # Verify priority sorted: P1 is gemini, P2 is groq
+    assert loaded_keys[0]["priority"] == 1
+    assert loaded_keys[0]["provider"] == "gemini"
+    assert loaded_keys[1]["priority"] == 2
+    assert loaded_keys[1]["provider"] == "groq"
+
+    # Verify .env sync
+    env_content = env.read_text(encoding="utf-8")
+    assert "GEMINI_API_KEY=AIzaSy_test12345" in env_content
+    assert "GROQ_API_KEY=gsk_test12345678" in env_content
+

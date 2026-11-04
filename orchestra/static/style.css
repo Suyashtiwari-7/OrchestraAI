@@ -231,7 +231,166 @@ button {
 .api-keys-manager {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 10px;
+}
+
+.api-summary-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+}
+
+.btn-add-key-icon {
+    margin-left: auto;
+    background: rgba(249, 115, 22, 0.2);
+    border: 1px solid rgba(249, 115, 22, 0.4);
+    color: #fb923c;
+    font-size: 15px;
+    font-weight: bold;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: all 0.2s;
+    line-height: 1;
+}
+
+.btn-add-key-icon:hover {
+    background: #f97316;
+    color: #000;
+    box-shadow: 0 0 8px rgba(249, 115, 22, 0.5);
+}
+
+.api-keys-subtext {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    line-height: 1.35;
+    margin-bottom: 2px;
+}
+
+.custom-keys-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.custom-key-card {
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 10px;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    transition: border-color 0.2s;
+}
+
+.custom-key-card:hover {
+    border-color: rgba(249, 115, 22, 0.35);
+}
+
+.custom-key-card.primary-key {
+    border-left: 3px solid #f97316;
+}
+
+.key-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+
+.key-priority-badge {
+    background: rgba(249, 115, 22, 0.2);
+    color: #fb923c;
+    font-size: 0.68rem;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 4px;
+    letter-spacing: 0.5px;
+}
+
+.key-detected-tag {
+    font-size: 0.73rem;
+    font-weight: 600;
+    color: #f1f5f9;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.key-actions-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.btn-key-action {
+    background: transparent;
+    border: none;
+    color: #94a3b8;
+    font-size: 0.7rem;
+    cursor: pointer;
+    padding: 2px 5px;
+    border-radius: 4px;
+    transition: all 0.15s;
+}
+
+.btn-key-action:hover {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.12);
+}
+
+.btn-delete-key:hover {
+    color: #ef4444;
+    background: rgba(239, 68, 68, 0.2);
+}
+
+.btn-add-custom-key {
+    width: 100%;
+    padding: 8px 10px;
+    background: rgba(249, 115, 22, 0.12);
+    border: 1px dashed rgba(249, 115, 22, 0.4);
+    color: #fdba74;
+    font-size: 0.78rem;
+    font-weight: 600;
+    border-radius: 8px;
+    cursor: pointer;
+    transition: all 0.2s;
+}
+
+.btn-add-custom-key:hover {
+    background: rgba(249, 115, 22, 0.25);
+    border-color: #f97316;
+    color: #fff;
+}
+
+.chat-api-alert-banner {
+    background: rgba(245, 158, 11, 0.15);
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    color: #fbbf24;
+    border-radius: 10px;
+    padding: 8px 12px;
+    font-size: 0.8rem;
+    margin-bottom: 10px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    line-height: 1.35;
+    animation: fadeInAlert 0.3s ease;
+}
+
+@keyframes fadeInAlert {
+    from { opacity: 0; transform: translateY(-4px); }
+    to { opacity: 1; transform: translateY(0); }
 }
 
 .api-key-slot {

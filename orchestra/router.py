@@ -48,6 +48,7 @@ class RoutingDecision:
     provider_actually_used: str = ""
     classification_confidence: float = 0.0
     classification_reasoning: str = ""
+    api_alert: Optional[str] = None
 
 
 class ModelRouter:
@@ -130,6 +131,16 @@ class ModelRouter:
             name for name, provider in self._providers.items()
             if provider is not None
         ]
+
+    def _track_provider_error(self, provider_name: str, error: Exception, decision: Optional[RoutingDecision] = None):
+        """Record rate-limited API failure alert (max 4 per day) and attach to decision."""
+        try:
+            from .api_keys_manager import custom_keys_manager
+            alert = custom_keys_manager.alert_tracker.record_alert(provider_name, str(error))
+            if alert and decision and not decision.api_alert:
+                decision.api_alert = alert
+        except Exception:
+            pass
 
     def route_text(
         self,
@@ -238,6 +249,7 @@ class ModelRouter:
                 except Exception as e:
                     print(f"  [!] Primary ({primary_config.display_name}) failed immediately: {e}")
                     last_error = e
+                    self._track_provider_error(primary_config.provider.value, e, decision)
                     # Primary failed fast, just run fallback normally
                     try:
                         result = self._execute_text(
@@ -255,6 +267,7 @@ class ModelRouter:
                     except Exception as fe:
                         print(f"  [!] Fallback ({fallback_config.display_name}) failed: {fe}")
                         last_error = fe
+                        self._track_provider_error(fallback_config.provider.value, fe, decision)
 
         else:
             # Fallback to linear execution if one is missing or both use same provider
@@ -275,6 +288,7 @@ class ModelRouter:
                 except Exception as e:
                     print(f"  [!] Primary ({primary_config.display_name}) failed: {e}")
                     last_error = e
+                    self._track_provider_error(primary_config.provider.value, e, decision)
                     
             if fallback_provider:
                 try:
@@ -293,6 +307,7 @@ class ModelRouter:
                 except Exception as e:
                     print(f"  [!] Fallback ({fallback_config.display_name}) failed: {e}")
                     last_error = e
+                    self._track_provider_error(fallback_config.provider.value, e, decision)
 
         # --- Attempt 3: Loop through remaining configured providers ---
         fallback_chain = [

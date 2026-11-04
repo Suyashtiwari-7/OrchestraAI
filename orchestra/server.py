@@ -318,23 +318,28 @@ class ChatResponse(BaseModel):
     image_url: Optional[str] = None
     saved_files: List[str] = []
     options: Optional[List[Dict[str, str]]] = []
+    api_alert: Optional[str] = None
 
 class SaveKeysRequest(BaseModel):
     nvidia_nim_api_key: Optional[str] = None
     groq_api_key: Optional[str] = None
     gemini_api_key: Optional[str] = None
+    custom_keys: Optional[List[Dict[str, Any]]] = None
 
 # --- API Endpoints ---
 
 @app.get("/api/keys")
 def get_api_keys():
-    """Retrieve masked API key statuses for UI configuration."""
+    """Retrieve custom prioritized API keys and legacy statuses for UI configuration."""
+    from .api_keys_manager import custom_keys_manager, mask_api_key
+
     def mask_key(k: Optional[str]) -> str:
-        if not k or len(k) < 8:
-            return ""
-        return k[:4] + "•" * 12 + k[-4:]
+        return mask_api_key(k)
+
+    keys_list = custom_keys_manager.get_keys(masked=True)
 
     return {
+        "custom_keys": keys_list,
         "nvidia_nim_configured": bool(api_keys.nvidia_nim_api_key),
         "groq_configured": bool(api_keys.groq_api_key),
         "gemini_configured": bool(api_keys.gemini_api_key),
@@ -345,55 +350,70 @@ def get_api_keys():
 
 @app.post("/api/keys")
 def save_api_keys(req: SaveKeysRequest):
-    """Save provided API keys to .env file and active runtime config."""
+    """Save custom prioritized API keys or individual keys to runtime and .env."""
     import os
+    from .api_keys_manager import custom_keys_manager
     env_file = ENV_PATH if ENV_PATH.exists() else (PROJECT_ROOT / ".env")
-    
-    # Read existing .env lines
-    existing_lines = []
-    if env_file.exists():
-        existing_lines = env_file.read_text(encoding="utf-8").splitlines()
-        
-    key_dict = {}
-    for line in existing_lines:
-        line_clean = line.strip()
-        if line_clean and not line_clean.startswith("#") and "=" in line_clean:
-            k, v = line_clean.split("=", 1)
-            key_dict[k.strip()] = v.strip()
-            
-    updated = []
-    if req.nvidia_nim_api_key is not None and req.nvidia_nim_api_key.strip():
-        val = req.nvidia_nim_api_key.strip()
-        api_keys.nvidia_nim_api_key = val
-        key_dict["NVIDIA_NIM_API_KEY"] = val
-        os.environ["NVIDIA_NIM_API_KEY"] = val
-        updated.append("NVIDIA NIM")
-        
-    if req.groq_api_key is not None and req.groq_api_key.strip():
-        val = req.groq_api_key.strip()
-        api_keys.groq_api_key = val
-        key_dict["GROQ_API_KEY"] = val
-        os.environ["GROQ_API_KEY"] = val
-        updated.append("Groq")
-        
-    if req.gemini_api_key is not None and req.gemini_api_key.strip():
-        val = req.gemini_api_key.strip()
-        api_keys.gemini_api_key = val
-        key_dict["GEMINI_API_KEY"] = val
-        os.environ["GEMINI_API_KEY"] = val
-        updated.append("Gemini")
 
-    # Reconstruct .env content
-    out_lines = [
-        "# ============================================",
-        "# OrchestraAI / DARKI — Environment Config",
-        "# ============================================",
-        "",
-    ]
-    for k, v in key_dict.items():
-        out_lines.append(f"{k}={v}")
-        
-    env_file.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+    updated = []
+    if req.custom_keys is not None:
+        updated = custom_keys_manager.save_keys(req.custom_keys)
+        # Synchronize active in-memory api_keys singleton
+        best_gemini = os.getenv("GEMINI_API_KEY")
+        best_groq = os.getenv("GROQ_API_KEY")
+        best_nvidia = os.getenv("NVIDIA_NIM_API_KEY")
+        if best_gemini:
+            api_keys.gemini = best_gemini
+        if best_groq:
+            api_keys.groq = best_groq
+        if best_nvidia:
+            api_keys.nvidia_nim = best_nvidia
+    else:
+        # Read existing .env lines
+        existing_lines = []
+        if env_file.exists():
+            existing_lines = env_file.read_text(encoding="utf-8").splitlines()
+            
+        key_dict = {}
+        for line in existing_lines:
+            line_clean = line.strip()
+            if line_clean and not line_clean.startswith("#") and "=" in line_clean:
+                k, v = line_clean.split("=", 1)
+                key_dict[k.strip()] = v.strip()
+                
+        if req.nvidia_nim_api_key is not None and req.nvidia_nim_api_key.strip():
+            val = req.nvidia_nim_api_key.strip()
+            api_keys.nvidia_nim_api_key = val
+            key_dict["NVIDIA_NIM_API_KEY"] = val
+            os.environ["NVIDIA_NIM_API_KEY"] = val
+            updated.append("NVIDIA NIM")
+            
+        if req.groq_api_key is not None and req.groq_api_key.strip():
+            val = req.groq_api_key.strip()
+            api_keys.groq_api_key = val
+            key_dict["GROQ_API_KEY"] = val
+            os.environ["GROQ_API_KEY"] = val
+            updated.append("Groq")
+            
+        if req.gemini_api_key is not None and req.gemini_api_key.strip():
+            val = req.gemini_api_key.strip()
+            api_keys.gemini_api_key = val
+            key_dict["GEMINI_API_KEY"] = val
+            os.environ["GEMINI_API_KEY"] = val
+            updated.append("Gemini")
+
+        # Reconstruct .env content
+        out_lines = [
+            "# ============================================",
+            "# OrchestraAI / DARKI — Environment Config",
+            "# ============================================",
+            "",
+        ]
+        for k, v in key_dict.items():
+            out_lines.append(f"{k}={v}")
+            
+        env_file.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+        custom_keys_manager.load()
     
     # Re-initialize router provider states
     try:
@@ -403,7 +423,8 @@ def save_api_keys(req: SaveKeysRequest):
         
     return {
         "status": "success",
-        "message": f"Successfully updated {', '.join(updated) if updated else 'keys'} in .env!",
+        "message": f"Successfully updated {', '.join(updated) if updated else 'keys'} in priority order!",
+        "custom_keys": custom_keys_manager.get_keys(masked=True),
         "configured": {
             "nvidia_nim": bool(api_keys.nvidia_nim_api_key),
             "groq": bool(api_keys.groq_api_key),
@@ -1478,6 +1499,7 @@ def _handle_chat_logic(request: ChatRequest, user_input: str, start_time: float)
             latency_ms=latency,
             used_fallback=decision.used_fallback,
             saved_files=saved_files,
+            api_alert=getattr(decision, "api_alert", None),
         )
         
     except Exception as e:
@@ -1492,7 +1514,13 @@ def _handle_chat_logic(request: ChatRequest, user_input: str, start_time: float)
             pass
             
         err_msg = str(e)
+        from .api_keys_manager import custom_keys_manager
+        failed_prov = "Groq" if "groq" in err_msg.lower() else ("Gemini" if "gemini" in err_msg.lower() else ("NVIDIA NIM" if "nvidia" in err_msg.lower() else "API"))
+        alert_msg = custom_keys_manager.alert_tracker.record_alert(failed_prov, err_msg)
+        
         user_hint = "*All primary and fallback providers failed to process this query. Please check your API keys or network connection.*"
+        if alert_msg:
+            user_hint = f"⚠️ **API Key Issue**: {alert_msg}"
         
         # Check if local Ollama execution failed
         if "ollama" in err_msg.lower() or "localhost:11434" in err_msg.lower() or "connection refused" in err_msg.lower():
@@ -1523,6 +1551,7 @@ def _handle_chat_logic(request: ChatRequest, user_input: str, start_time: float)
             provider_used="",
             latency_ms=(time.time() - start_time) * 1000,
             used_fallback=False,
+            api_alert=alert_msg,
         )
 
 
@@ -1549,7 +1578,13 @@ def chat(request: ChatRequest):
             pass
 
         err_msg = str(e)
+        from .api_keys_manager import custom_keys_manager
+        failed_prov = "Groq" if "groq" in err_msg.lower() else ("Gemini" if "gemini" in err_msg.lower() else ("NVIDIA NIM" if "nvidia" in err_msg.lower() else "API"))
+        alert_msg = custom_keys_manager.alert_tracker.record_alert(failed_prov, err_msg)
+        
         user_hint = "*All primary and fallback providers failed to process this query. Please check your API keys or network connection.*"
+        if alert_msg:
+            user_hint = f"⚠️ **API Key Issue**: {alert_msg}"
         if "ollama" in err_msg.lower() or "localhost:11434" in err_msg.lower() or "connection refused" in err_msg.lower():
             from .config import MODELS
             local_model = MODELS.get("local-llama")
@@ -1574,6 +1609,7 @@ def chat(request: ChatRequest):
             provider_used="",
             latency_ms=(time.time() - start_time) * 1000,
             used_fallback=False,
+            api_alert=alert_msg,
         )
 
 

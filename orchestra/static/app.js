@@ -76,50 +76,215 @@ document.addEventListener("DOMContentLoaded", () => {
         }
     });
 
-    // --- API Key Slots & Management ---
-    toggleKeyBtns.forEach(btn => {
-        btn.addEventListener("click", () => {
-            const targetId = btn.getAttribute("data-target");
-            const targetInput = document.getElementById(targetId);
-            if (targetInput) {
-                if (targetInput.type === "password") {
-                    targetInput.type = "text";
-                    btn.textContent = "🔒";
+    // --- Custom API Keys Management & Priority Ordering ---
+    const customKeysListContainer = document.getElementById("custom-keys-list");
+    const btnAddCustomKey = document.getElementById("btn-add-custom-key");
+    const btnAddKeyHeader = document.getElementById("btn-add-key-header");
+
+    let customKeysState = [];
+
+    // Auto-detect provider based on key format
+    function detectProvider(key) {
+        if (!key) return { provider: "unknown", display_name: "Paste key to detect...", icon: "🔑" };
+        const k = key.trim();
+        if (k.startsWith("AIzaSy") || k.startsWith("AIza") || k.startsWith("AQ.") || k.startsWith("ya29.")) {
+            return { provider: "gemini", display_name: "Google Gemini", icon: "✨" };
+        }
+        if (k.startsWith("gsk_")) {
+            return { provider: "groq", display_name: "Groq", icon: "⚡" };
+        }
+        if (k.startsWith("nvapi-")) {
+            return { provider: "nvidia_nim", display_name: "NVIDIA NIM", icon: "🟢" };
+        }
+        if (k.startsWith("sk-ant-")) {
+            return { provider: "claude", display_name: "Claude (Anthropic)", icon: "🟣" };
+        }
+        if (k.startsWith("sk-or-")) {
+            return { provider: "openrouter", display_name: "OpenRouter", icon: "🌐" };
+        }
+        if (k.startsWith("sk-proj-") || (k.startsWith("sk-") && k.length >= 20)) {
+            return { provider: "openai", display_name: "OpenAI / Compatible", icon: "🧠" };
+        }
+        if (k.startsWith("http://") || k.startsWith("https://") || k.includes(":11434")) {
+            return { provider: "ollama", display_name: "Ollama (Local)", icon: "🦙" };
+        }
+        return { provider: "custom", display_name: "Custom Key", icon: "🔑" };
+    }
+
+    function renderCustomKeys() {
+        if (!customKeysListContainer) return;
+        customKeysListContainer.innerHTML = "";
+
+        if (customKeysState.length === 0) {
+            addNewKeySlot();
+            return;
+        }
+
+        customKeysState.forEach((item, index) => {
+            const card = document.createElement("div");
+            card.className = `custom-key-card ${index === 0 ? 'primary-key' : ''}`;
+            card.dataset.index = index;
+
+            const det = detectProvider(item.key || "");
+            const displayName = item.display_name || det.display_name;
+            const icon = item.icon || det.icon;
+            const priorityLabel = index === 0 ? "P1 (Primary)" : `P${index + 1}`;
+
+            card.innerHTML = `
+                <div class="key-card-header">
+                    <span class="key-priority-badge">${priorityLabel}</span>
+                    <span class="key-detected-tag" id="det-tag-${index}">${icon} ${displayName}</span>
+                    <div class="key-actions-row">
+                        <button type="button" class="btn-key-action btn-move-up" data-index="${index}" title="Increase priority" ${index === 0 ? 'disabled style="opacity:0.3;cursor:not-allowed;"' : ''}>▲</button>
+                        <button type="button" class="btn-key-action btn-move-down" data-index="${index}" title="Decrease priority" ${index === customKeysState.length - 1 ? 'disabled style="opacity:0.3;cursor:not-allowed;"' : ''}>▼</button>
+                        <button type="button" class="btn-key-action btn-delete-key" data-index="${index}" title="Remove key">✕</button>
+                    </div>
+                </div>
+                <div class="api-key-input-wrapper">
+                    <input type="password" class="api-key-field custom-key-input" data-index="${index}" placeholder="Paste any API key (Gemini, Groq, NIM, Claude...)" value="${escapeHtml(item.key || '')}" autocomplete="off" />
+                    <button type="button" class="btn-toggle-key" title="Show/Hide Key">👁️</button>
+                </div>
+            `;
+
+            // Toggle visibility listener
+            const toggleBtn = card.querySelector(".btn-toggle-key");
+            const inputField = card.querySelector(".custom-key-input");
+            toggleBtn.addEventListener("click", () => {
+                if (inputField.type === "password") {
+                    inputField.type = "text";
+                    toggleBtn.textContent = "🔒";
                 } else {
-                    targetInput.type = "password";
-                    btn.textContent = "👁️";
+                    inputField.type = "password";
+                    toggleBtn.textContent = "👁️";
+                }
+            });
+
+            // Live auto-detection on keystroke / paste
+            inputField.addEventListener("input", (e) => {
+                const val = e.target.value.trim();
+                customKeysState[index].key = val;
+                const d = detectProvider(val);
+                customKeysState[index].provider = d.provider;
+                customKeysState[index].display_name = d.display_name;
+                customKeysState[index].icon = d.icon;
+                const tag = card.querySelector(`#det-tag-${index}`);
+                if (tag) tag.innerHTML = `${d.icon} ${d.display_name}`;
+            });
+
+            // Up/Down/Delete button handlers
+            card.querySelector(".btn-move-up").addEventListener("click", () => {
+                if (index > 0) {
+                    const temp = customKeysState[index];
+                    customKeysState[index] = customKeysState[index - 1];
+                    customKeysState[index - 1] = temp;
+                    updatePriorities();
+                    renderCustomKeys();
+                }
+            });
+
+            card.querySelector(".btn-move-down").addEventListener("click", () => {
+                if (index < customKeysState.length - 1) {
+                    const temp = customKeysState[index];
+                    customKeysState[index] = customKeysState[index + 1];
+                    customKeysState[index + 1] = temp;
+                    updatePriorities();
+                    renderCustomKeys();
+                }
+            });
+
+            card.querySelector(".btn-delete-key").addEventListener("click", () => {
+                customKeysState.splice(index, 1);
+                updatePriorities();
+                renderCustomKeys();
+            });
+
+            customKeysListContainer.appendChild(card);
+        });
+    }
+
+    function updatePriorities() {
+        customKeysState.forEach((item, idx) => {
+            item.priority = idx + 1;
+        });
+    }
+
+    function addNewKeySlot() {
+        customKeysState.push({
+            id: "key_" + Date.now(),
+            key: "",
+            provider: "gemini",
+            priority: customKeysState.length + 1,
+            display_name: "Paste key to detect...",
+            icon: "🔑",
+            is_active: true
+        });
+        renderCustomKeys();
+        setTimeout(() => {
+            if (customKeysListContainer) {
+                const inputs = customKeysListContainer.querySelectorAll(".custom-key-input");
+                if (inputs.length > 0) {
+                    inputs[inputs.length - 1].focus();
                 }
             }
+        }, 50);
+    }
+
+    if (btnAddCustomKey) {
+        btnAddCustomKey.addEventListener("click", addNewKeySlot);
+    }
+    if (btnAddKeyHeader) {
+        btnAddKeyHeader.addEventListener("click", (e) => {
+            e.stopPropagation();
+            addNewKeySlot();
         });
-    });
+    }
 
     async function loadApiKeys() {
         try {
             const res = await fetch("/api/keys");
             if (res.ok) {
                 const data = await res.json();
-                if (data.nvidia_nim_configured && inputNvidiaKey && !inputNvidiaKey.value) {
-                    inputNvidiaKey.placeholder = data.nvidia_nim_masked || "Configured (nvapi-...)";
+                if (data.custom_keys && Array.isArray(data.custom_keys) && data.custom_keys.length > 0) {
+                    customKeysState = data.custom_keys;
+                } else {
+                    customKeysState = [];
+                    if (data.gemini_configured) {
+                        customKeysState.push({ id: "key_1", key: data.gemini_masked || "", provider: "gemini", priority: 1, display_name: "Google Gemini", icon: "✨" });
+                    }
+                    if (data.groq_configured) {
+                        customKeysState.push({ id: "key_2", key: data.groq_masked || "", provider: "groq", priority: 2, display_name: "Groq", icon: "⚡" });
+                    }
+                    if (data.nvidia_nim_configured) {
+                        customKeysState.push({ id: "key_3", key: data.nvidia_nim_masked || "", provider: "nvidia_nim", priority: 3, display_name: "NVIDIA NIM", icon: "🟢" });
+                    }
+                    if (customKeysState.length === 0) {
+                        customKeysState.push({ id: "key_1", key: "", provider: "gemini", priority: 1, display_name: "Paste key to detect...", icon: "🔑" });
+                    }
                 }
-                if (data.groq_configured && inputGroqKey && !inputGroqKey.value) {
-                    inputGroqKey.placeholder = data.groq_masked || "Configured (gsk_...)";
-                }
-                if (data.gemini_configured && inputGeminiKey && !inputGeminiKey.value) {
-                    inputGeminiKey.placeholder = data.gemini_masked || "Configured (AIzaSy...)";
-                }
+                renderCustomKeys();
             }
         } catch (err) {
             console.error("Failed to load API keys:", err);
+            addNewKeySlot();
         }
     }
 
     if (btnSaveApiKeys) {
         btnSaveApiKeys.addEventListener("click", async () => {
-            const nvidia = inputNvidiaKey ? inputNvidiaKey.value.trim() : "";
-            const groq = inputGroqKey ? inputGroqKey.value.trim() : "";
-            const gemini = inputGeminiKey ? inputGeminiKey.value.trim() : "";
+            if (customKeysListContainer) {
+                const inputs = customKeysListContainer.querySelectorAll(".custom-key-input");
+                inputs.forEach(input => {
+                    const idx = parseInt(input.dataset.index);
+                    if (!isNaN(idx) && customKeysState[idx]) {
+                        customKeysState[idx].key = input.value.trim();
+                        const det = detectProvider(input.value.trim());
+                        customKeysState[idx].provider = det.provider;
+                    }
+                });
+            }
 
-            if (!nvidia && !groq && !gemini) {
+            const keysToSend = customKeysState.filter(k => k.key && k.key.length > 0);
+            if (keysToSend.length === 0) {
                 showApiKeyFeedback("Please enter at least one API key to save.", "error");
                 return;
             }
@@ -132,28 +297,19 @@ document.addEventListener("DOMContentLoaded", () => {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
-                        nvidia_nim_api_key: nvidia || undefined,
-                        groq_api_key: groq || undefined,
-                        gemini_api_key: gemini || undefined,
+                        custom_keys: keysToSend
                     })
                 });
 
                 const data = await res.json();
                 if (res.ok) {
-                    showApiKeyFeedback("✅ Keys saved and active in .env!", "success");
-                    if (inputNvidiaKey && nvidia) {
-                        inputNvidiaKey.value = "";
-                        inputNvidiaKey.placeholder = nvidia.slice(0, 4) + "••••••••••••" + nvidia.slice(-4);
-                    }
-                    if (inputGroqKey && groq) {
-                        inputGroqKey.value = "";
-                        inputGroqKey.placeholder = groq.slice(0, 4) + "••••••••••••" + groq.slice(-4);
-                    }
-                    if (inputGeminiKey && gemini) {
-                        inputGeminiKey.value = "";
-                        inputGeminiKey.placeholder = gemini.slice(0, 4) + "••••••••••••" + gemini.slice(-4);
+                    showApiKeyFeedback("✅ Keys saved with priority order!", "success");
+                    if (data.custom_keys && Array.isArray(data.custom_keys)) {
+                        customKeysState = data.custom_keys;
+                        renderCustomKeys();
                     }
                     fetchSystemStatus();
+                    fetchRoutingTable();
                 } else {
                     showApiKeyFeedback("❌ " + (data.detail || "Failed to save keys."), "error");
                 }
@@ -161,7 +317,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 showApiKeyFeedback("❌ Network error saving keys.", "error");
             } finally {
                 btnSaveApiKeys.disabled = false;
-                btnSaveApiKeys.textContent = "💾 Save API Keys";
+                btnSaveApiKeys.textContent = "💾 Save & Apply Priority";
             }
         });
     }
@@ -174,6 +330,15 @@ document.addEventListener("DOMContentLoaded", () => {
         setTimeout(() => {
             apiKeysFeedback.classList.add("hidden");
         }, 5000);
+    }
+
+    function showApiAlertBanner(msg) {
+        if (!chatMessages || !msg) return;
+        const banner = document.createElement("div");
+        banner.className = "chat-api-alert-banner";
+        banner.innerHTML = `<span>⚠️</span><div><strong>API Notice:</strong> ${escapeHtml(msg)}</div>`;
+        chatMessages.appendChild(banner);
+        chatMessages.scrollTop = chatMessages.scrollHeight;
     }
 
     // Compose / New Chat button handler
@@ -244,6 +409,11 @@ document.addEventListener("DOMContentLoaded", () => {
             
             // Hide loader
             hideLoader();
+
+            // Check for API key warning notice
+            if (data.api_alert) {
+                showApiAlertBanner(data.api_alert);
+            }
 
             // Add assistant bubble
             appendMessageBubble("assistant", data.content, data);
@@ -999,6 +1169,11 @@ document.addEventListener("DOMContentLoaded", () => {
 
             const data = await response.json();
             hideLoader();
+
+            // Check for API key warning notice
+            if (data.api_alert) {
+                showApiAlertBanner(data.api_alert);
+            }
 
             // Display assistant response
             appendMessageBubble("assistant", data.content, data);
