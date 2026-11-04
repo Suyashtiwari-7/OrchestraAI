@@ -348,9 +348,9 @@ class ChatBubblePopup(QWidget):
             | Qt.WindowType.Tool
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.resize(360, 480)
-        self.setMinimumSize(320, 360)
-        self.setMaximumSize(550, 750)
+        self.resize(380, 540)
+        self.setMinimumSize(320, 420)
+        self.setMaximumSize(600, 800)
 
         self.chat_history: list = []
         self._setup_ui()
@@ -360,30 +360,30 @@ class ChatBubblePopup(QWidget):
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(10, 10, 10, 10)
 
-        # Container Card with modern frosted dark glassmorphism
+        # Container Card with modern futuristic glassmorphism
         self.card = QFrame(self)
         self.card.setObjectName("ChatCard")
         self.card.setStyleSheet("""
             QFrame#ChatCard {
                 background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 rgba(20, 26, 36, 0.94),
-                    stop:1 rgba(11, 15, 22, 0.97));
-                border: 1px solid rgba(255, 255, 255, 0.12);
-                border-radius: 20px;
+                    stop:0 rgba(22, 27, 38, 0.94),
+                    stop:1 rgba(13, 17, 25, 0.97));
+                border: 1px solid rgba(255, 255, 255, 0.16);
+                border-radius: 24px;
             }
         """)
         card_layout = QVBoxLayout(self.card)
-        card_layout.setContentsMargins(14, 14, 14, 14)
+        card_layout.setContentsMargins(16, 14, 16, 14)
         card_layout.setSpacing(10)
 
         # Header with branding, expand, cancel, and switch off buttons
         header = QHBoxLayout()
-        header.setSpacing(6)
+        header.setSpacing(8)
         
         title_icon = QLabel()
         logo_path = Path(__file__).resolve().parent / "static" / "logo.png"
         if logo_path.exists():
-            pix = QPixmap(str(logo_path)).scaled(18, 18, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            pix = QPixmap(str(logo_path)).scaled(20, 20, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
             title_icon.setPixmap(pix)
         else:
             title_icon.setText("🤖")
@@ -393,15 +393,15 @@ class ChatBubblePopup(QWidget):
         title = QLabel("DARKI")
         title.setStyleSheet("""
             color: #f8fafc;
-            font-size: 14px;
+            font-size: 13px;
             font-weight: 700;
             font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
-            letter-spacing: 0.5px;
+            letter-spacing: 0.8px;
         """)
         header.addWidget(title)
 
         status_dot = QLabel("●")
-        status_dot.setStyleSheet("color: #22c55e; font-size: 10px; margin-left: 2px;")
+        status_dot.setStyleSheet("color: #06b6d4; font-size: 8px; margin-left: 1px;")
         header.addWidget(status_dot)
 
         header.addStretch()
@@ -409,14 +409,14 @@ class ChatBubblePopup(QWidget):
         # Expand to full web chat button
         expand_btn = QPushButton("⛶")
         expand_btn.setToolTip("Open full web dashboard")
-        expand_btn.setFixedSize(26, 26)
+        expand_btn.setFixedSize(24, 24)
         expand_btn.setStyleSheet("""
             QPushButton {
                 background: transparent;
                 border: none;
                 color: #94a3b8;
-                font-size: 14px;
-                border-radius: 6px;
+                font-size: 13px;
+                border-radius: 4px;
             }
             QPushButton:hover {
                 background: rgba(255, 255, 255, 0.12);
@@ -429,14 +429,14 @@ class ChatBubblePopup(QWidget):
         # Cancel / Hide popup button (✕)
         close_btn = QPushButton("✕")
         close_btn.setToolTip("Hide popup (runs in background)")
-        close_btn.setFixedSize(26, 26)
+        close_btn.setFixedSize(24, 24)
         close_btn.setStyleSheet("""
             QPushButton {
                 background: transparent;
                 border: none;
                 color: #94a3b8;
                 font-size: 12px;
-                border-radius: 6px;
+                border-radius: 4px;
             }
             QPushButton:hover {
                 background: rgba(255, 255, 255, 0.12);
@@ -449,15 +449,15 @@ class ChatBubblePopup(QWidget):
         # Switch Off / Exit DARKI completely button (⏻)
         power_btn = QPushButton("⏻")
         power_btn.setToolTip("Switch Off / Exit DARKI completely")
-        power_btn.setFixedSize(26, 26)
+        power_btn.setFixedSize(24, 24)
         power_btn.setStyleSheet("""
             QPushButton {
                 background: transparent;
                 border: none;
                 color: #ef4444;
-                font-size: 14px;
+                font-size: 13px;
                 font-weight: bold;
-                border-radius: 6px;
+                border-radius: 4px;
             }
             QPushButton:hover {
                 background: rgba(239, 68, 68, 0.25);
@@ -469,7 +469,7 @@ class ChatBubblePopup(QWidget):
 
         card_layout.addLayout(header)
 
-        # Chat scroll area (native iOS-style chat bubbles matching reference image)
+        # Chat scroll area (native futuristic chat bubbles matching reference image)
         self.scroll_area = QScrollArea()
         self.scroll_area.setWidgetResizable(True)
         self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -480,16 +480,16 @@ class ChatBubblePopup(QWidget):
             }
             QScrollBar:vertical {
                 background: transparent;
-                width: 5px;
+                width: 4px;
                 margin: 0px;
             }
             QScrollBar::handle:vertical {
-                background: rgba(255, 255, 255, 0.16);
+                background: rgba(255, 255, 255, 0.18);
                 border-radius: 2px;
                 min-height: 20px;
             }
             QScrollBar::handle:vertical:hover {
-                background: rgba(255, 255, 255, 0.3);
+                background: rgba(255, 255, 255, 0.35);
             }
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
                 height: 0px;
@@ -502,8 +502,8 @@ class ChatBubblePopup(QWidget):
         self.scroll_container = QWidget()
         self.scroll_container.setStyleSheet("background: transparent;")
         self.scroll_layout = QVBoxLayout(self.scroll_container)
-        self.scroll_layout.setContentsMargins(4, 4, 4, 4)
-        self.scroll_layout.setSpacing(10)
+        self.scroll_layout.setContentsMargins(0, 4, 0, 4)
+        self.scroll_layout.setSpacing(12)
         self.scroll_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.scroll_area.setWidget(self.scroll_container)
 
@@ -517,29 +517,26 @@ class ChatBubblePopup(QWidget):
         self.options_container.setVisible(False)
         card_layout.addWidget(self.options_container)
 
-        # Input row matching reference design: capsule with text & mic, and green pill Send button
-        input_row = QHBoxLayout()
-        input_row.setSpacing(8)
-
-        # Capsule frame for input and mic
-        self.input_capsule = QFrame()
-        self.input_capsule.setStyleSheet("""
-            QFrame {
-                background: rgba(255, 255, 255, 0.08);
+        # Input Box Card (Spacious futuristic container matching reference)
+        self.input_card = QFrame()
+        self.input_card.setObjectName("InputCard")
+        self.input_card.setStyleSheet("""
+            QFrame#InputCard {
+                background: rgba(255, 255, 255, 0.06);
                 border: 1px solid rgba(255, 255, 255, 0.14);
-                border-radius: 19px;
+                border-radius: 18px;
             }
-            QFrame:focus-within {
-                border: 1px solid rgba(59, 130, 246, 0.6);
-                background: rgba(255, 255, 255, 0.11);
+            QFrame#InputCard:focus-within {
+                background: rgba(255, 255, 255, 0.09);
+                border: 1px solid rgba(168, 85, 247, 0.6);
             }
         """)
-        capsule_layout = QHBoxLayout(self.input_capsule)
-        capsule_layout.setContentsMargins(12, 2, 6, 2)
-        capsule_layout.setSpacing(4)
+        ic_layout = QVBoxLayout(self.input_card)
+        ic_layout.setContentsMargins(12, 8, 10, 8)
+        ic_layout.setSpacing(6)
 
         self.input_field = QLineEdit()
-        self.input_field.setPlaceholderText("Ask DARKI anything...")
+        self.input_field.setPlaceholderText("Ask me anything...")
         self.input_field.setStyleSheet("""
             QLineEdit {
                 background: transparent;
@@ -547,23 +544,105 @@ class ChatBubblePopup(QWidget):
                 color: #f8fafc;
                 font-size: 13px;
                 font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
-                padding: 6px 0px;
+                padding: 4px 0px;
             }
         """)
         self.input_field.returnPressed.connect(self._on_send)
-        capsule_layout.addWidget(self.input_field)
+        ic_layout.addWidget(self.input_field)
 
-        # Mic button inside capsule
+        # Bottom toolbar row inside input card
+        bot_bar = QHBoxLayout()
+        bot_bar.setContentsMargins(0, 0, 0, 0)
+        bot_bar.setSpacing(6)
+
+        # File attach button
+        self.attach_btn = QPushButton("📎")
+        self.attach_btn.setToolTip("Attach file or image")
+        self.attach_btn.setFixedSize(22, 22)
+        self.attach_btn.setStyleSheet("""
+            QPushButton {
+                background: transparent;
+                border: none;
+                color: #94a3b8;
+                font-size: 12px;
+                border-radius: 4px;
+            }
+            QPushButton:hover {
+                color: #ffffff;
+                background: rgba(255, 255, 255, 0.1);
+            }
+        """)
+        self.attach_btn.clicked.connect(self._on_attach_file)
+        bot_bar.addWidget(self.attach_btn)
+
+        # EXP tools badge
+        self.exp_btn = QPushButton("EXP")
+        self.exp_btn.setToolTip("Expert Tools / Agent Execution")
+        self.exp_btn.setFixedSize(28, 18)
+        self.exp_btn.setStyleSheet("""
+            QPushButton {
+                background: rgba(255, 255, 255, 0.08);
+                border: 1px solid rgba(255, 255, 255, 0.12);
+                border-radius: 4px;
+                color: #94a3b8;
+                font-size: 8px;
+                font-weight: 700;
+            }
+            QPushButton:hover {
+                color: #ffffff;
+                border-color: rgba(168, 85, 247, 0.5);
+            }
+        """)
+        bot_bar.addWidget(self.exp_btn)
+
+        # Emoji button
+        self.emoji_btn = QPushButton("😊")
+        self.emoji_btn.setToolTip("Insert emoji")
+        self.emoji_btn.setFixedSize(22, 22)
+        self.emoji_btn.setStyleSheet("""
+            QPushButton {
+                background: transparent;
+                border: none;
+                font-size: 12px;
+                border-radius: 4px;
+            }
+            QPushButton:hover {
+                background: rgba(255, 255, 255, 0.1);
+            }
+        """)
+        self.emoji_btn.clicked.connect(lambda: self.input_field.insert("😊"))
+        bot_bar.addWidget(self.emoji_btn)
+
+        # Voice sound toggle button
+        self.tts_btn = QPushButton("🔊")
+        self.tts_btn.setToolTip("Toggle Speech Output")
+        self.tts_btn.setFixedSize(22, 22)
+        self.tts_btn.setStyleSheet("""
+            QPushButton {
+                background: transparent;
+                border: none;
+                font-size: 12px;
+                border-radius: 4px;
+            }
+            QPushButton:hover {
+                background: rgba(255, 255, 255, 0.1);
+            }
+        """)
+        bot_bar.addWidget(self.tts_btn)
+
+        bot_bar.addStretch()
+
+        # Mic button
         self.mic_btn = QPushButton("🎙️")
         self.mic_btn.setToolTip("Click to speak with DARKI (or use Alt+Space)")
-        self.mic_btn.setFixedSize(30, 30)
+        self.mic_btn.setFixedSize(28, 28)
         self.mic_btn.setStyleSheet("""
             QPushButton {
                 background: transparent;
                 border: none;
-                border-radius: 15px;
+                border-radius: 14px;
                 font-size: 14px;
-                color: #94a3b8;
+                color: #cbd5e1;
             }
             QPushButton:hover {
                 background: rgba(255, 255, 255, 0.15);
@@ -571,53 +650,49 @@ class ChatBubblePopup(QWidget):
             }
         """)
         self.mic_btn.clicked.connect(self.trigger_voice.emit)
-        capsule_layout.addWidget(self.mic_btn)
+        bot_bar.addWidget(self.mic_btn)
 
-        input_row.addWidget(self.input_capsule)
-
-        # Send button: Green rounded pill matching the reference design!
-        self.send_btn = QPushButton("Send")
-        self.send_btn.setFixedHeight(38)
-        self.send_btn.setMinimumWidth(64)
+        # Send button (Purple circular gradient with white arrow ➤ matching reference)
+        self.send_btn = QPushButton("➤")
+        self.send_btn.setToolTip("Send message")
+        self.send_btn.setFixedSize(30, 30)
         self.send_btn.setStyleSheet("""
             QPushButton {
-                background: #22c55e;
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                    stop:0 #a855f7, stop:1 #7c3aed);
                 border: none;
-                border-radius: 19px;
-                color: #052e16;
+                border-radius: 15px;
+                color: white;
                 font-size: 13px;
-                font-weight: 700;
-                font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
-                padding: 0 16px;
+                font-weight: bold;
             }
             QPushButton:hover {
-                background: #16a34a;
-                color: #ffffff;
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                    stop:0 #c084fc, stop:1 #9333ea);
             }
             QPushButton:pressed {
-                background: #15803d;
+                background: #6b21a8;
             }
             QPushButton:disabled {
-                background: rgba(34, 197, 94, 0.25);
+                background: rgba(168, 85, 247, 0.25);
                 color: rgba(255, 255, 255, 0.4);
             }
         """)
         self.send_btn.clicked.connect(self._on_send)
-        input_row.addWidget(self.send_btn)
+        bot_bar.addWidget(self.send_btn)
 
         # Cancel / Kill-switch button (visible when a task is running)
-        self.cancel_btn = QPushButton("🛑 Stop")
+        self.cancel_btn = QPushButton("🛑")
         self.cancel_btn.setToolTip("Cancel running task (Emergency Kill-Switch)")
-        self.cancel_btn.setFixedHeight(38)
+        self.cancel_btn.setFixedSize(30, 30)
         self.cancel_btn.setStyleSheet("""
             QPushButton {
                 background: rgba(239, 68, 68, 0.25);
                 border: 1px solid rgba(239, 68, 68, 0.5);
-                border-radius: 19px;
+                border-radius: 15px;
                 color: #fca5a5;
                 font-size: 12px;
                 font-weight: bold;
-                padding: 0 12px;
             }
             QPushButton:hover {
                 background: rgba(239, 68, 68, 0.45);
@@ -625,9 +700,10 @@ class ChatBubblePopup(QWidget):
         """)
         self.cancel_btn.clicked.connect(self._on_cancel)
         self.cancel_btn.setVisible(False)
-        input_row.addWidget(self.cancel_btn)
+        bot_bar.addWidget(self.cancel_btn)
 
-        card_layout.addLayout(input_row)
+        ic_layout.addLayout(bot_bar)
+        card_layout.addWidget(self.input_card)
 
         # Subtle size grip overlay at the bottom right
         grip_layout = QHBoxLayout()
@@ -640,14 +716,29 @@ class ChatBubblePopup(QWidget):
 
         main_layout.addWidget(self.card)
 
-        # Shadow effect
+        # Glowing drop shadow effect
         shadow = QGraphicsDropShadowEffect(self)
-        shadow.setBlurRadius(25)
-        shadow.setColor(QColor(0, 0, 0, 120))
-        shadow.setOffset(0, 5)
+        shadow.setBlurRadius(35)
+        shadow.setColor(QColor(168, 85, 247, 50))
+        shadow.setOffset(0, 6)
         self.card.setGraphicsEffect(shadow)
         self.card.installEventFilter(self)
         self.card.setMouseTracking(True)
+
+    def _on_attach_file(self):
+        """Open file dialog to attach a file or image path into chat input."""
+        try:
+            from PyQt6.QtWidgets import QFileDialog
+            path, _ = QFileDialog.getOpenFileName(self, "Attach file or image to DARKI", "", "All Files (*.*)")
+            if path:
+                if path.lower().endswith(('.png', '.jpg', '.jpeg', '.webp')):
+                    self.input_field.setText(f"/image {path}")
+                else:
+                    cur = self.input_field.text().strip()
+                    self.input_field.setText(f"{cur} [File: {path}]".strip())
+                self.input_field.setFocus()
+        except Exception:
+            pass
 
     def load_recent_history(self):
         """Fetch recent conversation turns from server to keep popup and full window in sync."""
@@ -830,24 +921,30 @@ class ChatBubblePopup(QWidget):
             is_loading = msg.get("is_loading", False)
 
             if is_loading:
-                # Left-aligned animated typing indicator
+                # Left-aligned animated typing indicator with avatar
                 row = QHBoxLayout()
                 row.setContentsMargins(4, 2, 4, 2)
-                row.setSpacing(0)
+                row.setSpacing(8)
+
+                bot_av = QLabel("🤖")
+                bot_av.setFixedSize(24, 24)
+                bot_av.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                bot_av.setStyleSheet("font-size: 13px; background: rgba(255, 255, 255, 0.08); border-radius: 12px;")
+                row.addWidget(bot_av, 0, Qt.AlignmentFlag.AlignBottom)
 
                 bubble = QFrame()
                 bubble.setObjectName("TypingBubble")
                 bubble.setStyleSheet("""
                     QFrame#TypingBubble {
-                        background-color: rgba(48, 56, 70, 0.88);
-                        border: 1px solid rgba(255, 255, 255, 0.08);
+                        background-color: rgba(40, 47, 62, 0.85);
+                        border: 1px solid rgba(255, 255, 255, 0.15);
                         border-radius: 16px;
                     }
                 """)
                 bl = QHBoxLayout(bubble)
                 bl.setContentsMargins(14, 8, 14, 8)
                 dots = QLabel("●  ●  ●")
-                dots.setStyleSheet("background: transparent; color: #94a3b8; font-size: 9px; font-weight: bold;")
+                dots.setStyleSheet("background: transparent; color: #c084fc; font-size: 9px; font-weight: bold;")
                 bl.addWidget(dots)
 
                 row.addWidget(bubble)
@@ -855,7 +952,7 @@ class ChatBubblePopup(QWidget):
                 self.scroll_layout.addLayout(row)
 
             elif sender == "user":
-                # Right-aligned user bubble with bottom-right tail
+                # Right-aligned user bubble with glowing vibrant gradient matching reference image
                 row = QHBoxLayout()
                 row.setContentsMargins(4, 3, 4, 3)
                 row.setSpacing(0)
@@ -866,11 +963,10 @@ class ChatBubblePopup(QWidget):
                 bubble.setMaximumWidth(max_bubble_w)
                 bubble.setStyleSheet("""
                     QFrame#UserBubble {
-                        background-color: rgba(72, 83, 102, 0.90);
-                        border: 1px solid rgba(255, 255, 255, 0.12);
-                        border-top-left-radius: 18px;
-                        border-top-right-radius: 18px;
-                        border-bottom-left-radius: 18px;
+                        background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                            stop:0 #d946ef, stop:0.5 #8b5cf6, stop:1 #06b6d4);
+                        border: 1px solid rgba(255, 255, 255, 0.40);
+                        border-radius: 16px;
                         border-bottom-right-radius: 4px;
                     }
                 """)
@@ -885,6 +981,7 @@ class ChatBubblePopup(QWidget):
                     background: transparent;
                     color: #ffffff;
                     font-size: 13px;
+                    font-weight: 500;
                     font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
                     line-height: 1.35;
                 """)
@@ -893,8 +990,8 @@ class ChatBubblePopup(QWidget):
                 t_row = QHBoxLayout()
                 t_row.setContentsMargins(0, 0, 0, 0)
                 t_row.addStretch()
-                time_lbl = QLabel(timestamp)
-                time_lbl.setStyleSheet("background: transparent; color: #cbd5e1; font-size: 10px; font-family: 'Segoe UI', sans-serif;")
+                time_lbl = QLabel(f"{timestamp} ✓✓")
+                time_lbl.setStyleSheet("background: transparent; color: rgba(255, 255, 255, 0.85); font-size: 10px; font-family: 'Segoe UI', sans-serif;")
                 t_row.addWidget(time_lbl)
                 bl.addLayout(t_row)
 
@@ -902,21 +999,31 @@ class ChatBubblePopup(QWidget):
                 self.scroll_layout.addLayout(row)
 
             else:
-                # Left-aligned assistant bubble with bottom-left tail
+                # Left-aligned assistant bubble with avatar and frosted pill matching reference image
                 row = QHBoxLayout()
                 row.setContentsMargins(4, 3, 4, 3)
-                row.setSpacing(0)
+                row.setSpacing(8)
+
+                bot_av = QLabel()
+                logo_path = Path(__file__).resolve().parent / "static" / "logo.png"
+                if logo_path.exists():
+                    pix = QPixmap(str(logo_path)).scaled(24, 24, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                    bot_av.setPixmap(pix)
+                else:
+                    bot_av.setText("🤖")
+                    bot_av.setStyleSheet("font-size: 13px; background: rgba(255, 255, 255, 0.08); border-radius: 12px;")
+                bot_av.setFixedSize(24, 24)
+                bot_av.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                row.addWidget(bot_av, 0, Qt.AlignmentFlag.AlignBottom)
 
                 bubble = QFrame()
                 bubble.setObjectName("BotBubble")
                 bubble.setMaximumWidth(max_bubble_w)
                 bubble.setStyleSheet("""
                     QFrame#BotBubble {
-                        background-color: rgba(48, 56, 70, 0.90);
-                        border: 1px solid rgba(255, 255, 255, 0.08);
-                        border-top-left-radius: 18px;
-                        border-top-right-radius: 18px;
-                        border-bottom-right-radius: 18px;
+                        background-color: rgba(40, 47, 62, 0.85);
+                        border: 1px solid rgba(255, 255, 255, 0.15);
+                        border-radius: 16px;
                         border-bottom-left-radius: 4px;
                     }
                 """)
