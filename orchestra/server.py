@@ -319,6 +319,8 @@ class ChatResponse(BaseModel):
     saved_files: List[str] = []
     options: Optional[List[Dict[str, str]]] = []
     api_alert: Optional[str] = None
+    pii_masked: bool = False
+    pii_count: int = 0
 
 class SaveKeysRequest(BaseModel):
     nvidia_nim_api_key: Optional[str] = None
@@ -571,6 +573,35 @@ def api_reply_email(req: EmailReplyRequest):
     if not res.get("success"):
         raise HTTPException(status_code=500, detail=res.get("error"))
     return res
+
+# --- Model Context Protocol (MCP) Endpoints ---
+@app.post("/api/mcp")
+async def handle_mcp(request: Request):
+    """
+    Model Context Protocol (MCP) JSON-RPC 2.0 endpoint.
+    Compliant with the Linux Foundation / Anthropic open standard.
+    Dispatches tools/list, tools/call, resources/list, resources/read.
+    """
+    from .mcp import mcp_server
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    return mcp_server.handle_request(body)
+
+@app.get("/api/mcp/tools")
+def get_mcp_tools():
+    """Returns the manifest of all registered MCP tools and JSON schemas."""
+    from .mcp import mcp_server
+    res = mcp_server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    return res.get("result", {})
+
+@app.get("/api/mcp/resources")
+def get_mcp_resources():
+    """Returns the list of available MCP URI-addressable resources."""
+    from .mcp import mcp_server
+    res = mcp_server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "resources/list"})
+    return res.get("result", {})
 
 @app.post("/api/calendar/schedule")
 def api_schedule_meeting(req: MeetingScheduleRequest):
@@ -1036,6 +1067,12 @@ def _handle_chat_logic(request: ChatRequest, user_input: str, start_time: float)
     # Save user input before context injection for classification
     classification_prompt = clean_input
 
+    # Client-side PII Scrubbing Gateway (Zero-Egress Protection)
+    from .pii_scrubber import pii_scrubber
+    scrub_res = pii_scrubber.scrub(clean_input)
+    if scrub_res.has_pii:
+        logger.info(f"PII Gateway: Masked {scrub_res.pii_count} sensitive item(s) before routing.")
+
     # 1.5 Scan for local document references in prompt and inject content as context
     referenced_docs = gather_referenced_documents(clean_input, settings.project_root)
     if referenced_docs:
@@ -1053,6 +1090,7 @@ def _handle_chat_logic(request: ChatRequest, user_input: str, start_time: float)
             f"Please refer to the above file contents when answering the following prompt:\n"
             f"{clean_input}"
         )
+        scrub_res = pii_scrubber.scrub(clean_input)
 
     # 1.6 Scan for codebase RAG search requests (explicit slash commands or auto-detected keywords)
     is_rag_search = False
@@ -1327,27 +1365,37 @@ def _handle_chat_logic(request: ChatRequest, user_input: str, start_time: float)
                 if last_turns:
                     history_context = f"\nRecent Context:\n" + "\n".join(last_turns) + "\n"
 
+            # Outbound prompt uses scrubbed text to prevent sending PII to cloud LLM
+            scrubbed_cmd = scrub_res.scrubbed_text
+            if scrubbed_cmd.lower().startswith("/system "):
+                scrubbed_cmd = scrubbed_cmd[8:].strip()
+            elif scrubbed_cmd.lower().startswith("/open "):
+                scrubbed_cmd = scrubbed_cmd[6:].strip()
+
             result, decision = router.route_text(
-                prompt=f"Parse this system action request:{history_context}\nUser request: {cmd_prompt}",
+                prompt=f"Parse this system action request:{history_context}\nUser request: {scrubbed_cmd}",
                 classification=classification,
                 system_prompt=dynamic_system_prompt,
                 history=None
             )
             
-            exec_res = execute_system_command(result.content)
+            # Unscrub LLM output before executing OS action so real targets are used locally
+            unscrubbed_action_json = pii_scrubber.unscrub(result.content, scrub_res.token_map)
+            exec_res = execute_system_command(unscrubbed_action_json)
             latency = (time.time() - start_time) * 1000
 
             if exec_res.get("success"):
                 response_text = format_system_action_response(exec_res, cmd_prompt, classification, router, settings)
+                final_response_text = pii_scrubber.unscrub(response_text, scrub_res.token_map)
                 memory.add_assistant_message(
-                    content=response_text,
+                    content=final_response_text,
                     model_used=decision.model_actually_used,
                     provider=decision.provider_actually_used,
                     task_type="system_command",
                 )
                 return ChatResponse(
                     success=True,
-                    content=response_text,
+                    content=final_response_text,
                     task_type=TaskType.SYSTEM_COMMAND.value,
                     classification_confidence=decision.classification_confidence,
                     classification_reasoning=decision.classification_reasoning,
@@ -1355,6 +1403,8 @@ def _handle_chat_logic(request: ChatRequest, user_input: str, start_time: float)
                     provider_used=decision.provider_actually_used,
                     latency_ms=latency,
                     used_fallback=decision.used_fallback,
+                    pii_masked=scrub_res.has_pii,
+                    pii_count=scrub_res.pii_count,
                 )
             else:
                 if exec_res.get("app_not_found"):
@@ -1467,15 +1517,18 @@ def _handle_chat_logic(request: ChatRequest, user_input: str, start_time: float)
                 pass  # Non-critical — don't break chat if this fails
 
         result, decision = router.route_text(
-            prompt=clean_input,
+            prompt=scrub_res.scrubbed_text,
             classification=classification,
             system_prompt=sys_prompt,
             history=memory.get_history()[:-1],
         )
         
+        # Restore any masked PII in assistant response
+        final_content = pii_scrubber.unscrub(result.content, scrub_res.token_map)
+
         # Save assistant message
         memory.add_assistant_message(
-            content=result.content,
+            content=final_content,
             model_used=decision.model_actually_used,
             provider=decision.provider_actually_used,
             task_type=classification.task_type.value,
@@ -1484,13 +1537,13 @@ def _handle_chat_logic(request: ChatRequest, user_input: str, start_time: float)
         # Background memory extraction runs on idle timer (see extractor.start_background_timer)
         
         # Scan for code blocks and write files
-        saved_files = [str(p) for p in process_response_for_files(result.content)]
+        saved_files = [str(p) for p in process_response_for_files(final_content)]
         
         latency = (time.time() - start_time) * 1000
         
         return ChatResponse(
             success=True,
-            content=result.content,
+            content=final_content,
             task_type=classification.task_type.value,
             classification_confidence=decision.classification_confidence,
             classification_reasoning=decision.classification_reasoning,
@@ -1500,6 +1553,8 @@ def _handle_chat_logic(request: ChatRequest, user_input: str, start_time: float)
             used_fallback=decision.used_fallback,
             saved_files=saved_files,
             api_alert=getattr(decision, "api_alert", None),
+            pii_masked=scrub_res.has_pii,
+            pii_count=scrub_res.pii_count,
         )
         
     except Exception as e:

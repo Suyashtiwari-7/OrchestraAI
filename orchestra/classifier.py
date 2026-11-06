@@ -73,6 +73,8 @@ class ClassificationResult:
     reasoning: str
     was_forced: bool = False   # True if user used @provider override
     raw_input: str = ""
+    is_sensitive: bool = False
+    sensitivity_level: str = "safe"
 
 
 class TaskClassifier:
@@ -131,24 +133,37 @@ class TaskClassifier:
         # --- Step 1: Special commands ---
         command_result = self._check_commands(cleaned)
         if command_result:
-            return command_result
+            return self._enrich_sensitivity(command_result, cleaned)
 
         # --- Step 2: Provider overrides ---
         override_result = self._check_overrides(cleaned)
         if override_result:
-            return override_result
+            return self._enrich_sensitivity(override_result, cleaned)
 
         # --- Step 3: URL pattern detection ---
         if self._contains_url(cleaned):
-            return ClassificationResult(
+            res = ClassificationResult(
                 task_type=TaskType.WEB_SCRAPE,
                 confidence=0.95,
                 reasoning="Input contains a URL — routing to web scraper.",
                 raw_input=cleaned,
             )
+            return self._enrich_sensitivity(res, cleaned)
 
         # --- Step 4: AI-powered classification ---
-        return self._ai_classify(cleaned, history=history)
+        ai_res = self._ai_classify(cleaned, history=history)
+        return self._enrich_sensitivity(ai_res, cleaned)
+
+    def _enrich_sensitivity(self, result: ClassificationResult, text: str) -> ClassificationResult:
+        """Enrich classification result with client-side PII sensitivity level."""
+        try:
+            from .pii_scrubber import pii_scrubber, SensitivityLevel
+            sens = pii_scrubber.classify_sensitivity(text)
+            result.is_sensitive = (sens != SensitivityLevel.SAFE)
+            result.sensitivity_level = sens.value
+        except Exception:
+            pass
+        return result
 
     def _check_commands(self, text: str) -> Optional[ClassificationResult]:
         """Check for slash commands and instant zero-latency heuristic shortcuts."""
