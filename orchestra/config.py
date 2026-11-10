@@ -83,13 +83,13 @@ MODELS = {
     ),
     "nim-deepseek": ModelConfig(
         provider=ProviderName.NVIDIA_NIM,
-        model_id="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
-        display_name="Nemotron Reasoning (NVIDIA NIM)",
+        model_id="nvidia/nemotron-3-super-120b-a12b",
+        display_name="Nemotron Super 120B (NVIDIA NIM)",
         max_tokens=4096,
         temperature=0.6,
     ),
 
-    # --- Groq (Ultra-fast utility — 500+ tok/sec) ---
+    # --- Groq (Ultra-fast LPU inference — high intelligence & sub-second speed) ---
     "groq-llama": ModelConfig(
         provider=ProviderName.GROQ,
         model_id="qwen/qwen3.8-27b",
@@ -114,18 +114,18 @@ MODELS = {
         temperature=0.7,
     ),
 
-    # --- Google Gemini (Text, Multimodal & Images) ---
+    # --- Google Gemini (High-Intelligence Text, Multimodal & Images) ---
     "gemini-flash": ModelConfig(
         provider=ProviderName.GEMINI,
-        model_id="gemini-flash-lite-latest",
-        display_name="Gemini Flash Lite",
+        model_id="gemini-3.5-flash",
+        display_name="Gemini 3.5 Flash",
         max_tokens=4096,
         temperature=0.7,
     ),
     "gemini-pro": ModelConfig(
         provider=ProviderName.GEMINI,
-        model_id="gemini-3.5-flash-lite",
-        display_name="Gemini 3.5 Flash Lite",
+        model_id="gemini-3.6-flash",
+        display_name="Gemini 3.6 Flash",
         max_tokens=4096,
         temperature=0.7,
     ),
@@ -151,23 +151,23 @@ class RouteConfig:
 
 ROUTING_TABLE: dict[TaskType, RouteConfig] = {
     TaskType.DEEP_REASONING: RouteConfig(
-        primary="gemini-flash",
-        fallback="groq-llama",
+        primary="groq-deepseek",
+        fallback="gemini-pro",
         description="Complex analysis, math, logic, multi-step reasoning",
     ),
     TaskType.CODE_GENERATION: RouteConfig(
-        primary="gemini-flash",
-        fallback="groq-llama",
+        primary="groq-deepseek",
+        fallback="gemini-pro",
         description="Write, debug, explain, or review code",
     ),
     TaskType.CREATIVE: RouteConfig(
-        primary="gemini-flash",
-        fallback="groq-llama",
+        primary="groq-deepseek",
+        fallback="gemini-pro",
         description="Brainstorming, creative writing, content generation",
     ),
     TaskType.FAST_UTILITY: RouteConfig(
-        primary="gemini-flash",
-        fallback="groq-llama",
+        primary="groq-llama",
+        fallback="gemini-flash",
         description="Formatting, extraction, classification, quick summaries",
     ),
     TaskType.IMAGE_GENERATION: RouteConfig(
@@ -176,27 +176,27 @@ ROUTING_TABLE: dict[TaskType, RouteConfig] = {
         description="Generate images from text prompts",
     ),
     TaskType.WEB_SCRAPE: RouteConfig(
-        primary="gemini-flash",
-        fallback="groq-llama",
+        primary="groq-llama",
+        fallback="gemini-flash",
         description="Scrape a URL and summarize/analyze its content",
     ),
     TaskType.GENERAL: RouteConfig(
-        primary="gemini-flash",
-        fallback="groq-llama",
+        primary="groq-deepseek",
+        fallback="gemini-pro",
         description="General conversation and Q&A",
     ),
     TaskType.SYSTEM_COMMAND: RouteConfig(
-        primary="gemini-flash",
-        fallback="groq-llama",
+        primary="groq-llama",
+        fallback="gemini-flash",
         description="Launch local applications or open websites in specific browsers",
     ),
     TaskType.WEB_SEARCH: RouteConfig(
-        primary="gemini-flash",
-        fallback="groq-llama",
+        primary="groq-deepseek",
+        fallback="gemini-pro",
         description="Search the web for real-time information using DuckDuckGo",
     ),
     TaskType.AGENTIC_CHAIN: RouteConfig(
-        primary="gemini-flash",
+        primary="groq-deepseek",
         fallback="nim-deepseek",
         description="Plan and execute multi-step complex workflows",
     ),

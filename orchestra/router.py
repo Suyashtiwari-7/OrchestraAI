@@ -56,19 +56,38 @@ class ModelRouter:
     Routes tasks to the optimal LLM provider based on classification.
 
     The router maintains a pool of provider instances and handles:
-    - Selecting the right model based on task type
+    - Selecting the highest-intelligence model respecting user key priority
     - Automatic fallback when the primary provider fails
+    - Auth-failure tracking so dead keys do not add latency
     - Retry logic with configurable delays
     - Transparent routing decisions for logging
     """
 
+    FAST_TASK_TYPES = {TaskType.FAST_UTILITY, TaskType.SYSTEM_COMMAND, TaskType.WEB_SCRAPE}
+    PROVIDER_MODELS_BY_TIER = {
+        "heavy": {
+            ProviderName.GROQ: ["groq-deepseek", "groq-llama"],
+            ProviderName.GEMINI: ["gemini-pro", "gemini-flash"],
+            ProviderName.NVIDIA_NIM: ["nim-deepseek", "nim-llama"],
+            ProviderName.OLLAMA: ["local-llama"],
+        },
+        "fast": {
+            ProviderName.GROQ: ["groq-llama", "groq-deepseek"],
+            ProviderName.GEMINI: ["gemini-flash", "gemini-pro"],
+            ProviderName.NVIDIA_NIM: ["nim-llama", "nim-deepseek"],
+            ProviderName.OLLAMA: ["local-llama"],
+        },
+    }
+
     def __init__(self):
         """Initialize the router with available provider instances."""
         self._providers: dict[ProviderName, Optional[BaseProvider]] = {}
+        self._failed_auth_providers: set[ProviderName] = set()
         self._init_providers()
 
     def reinitialize_providers(self):
         """Re-initializes all providers with fresh API keys from config."""
+        self._failed_auth_providers.clear()
         self._init_providers()
 
     def _init_providers(self):
@@ -132,8 +151,18 @@ class ModelRouter:
             if provider is not None
         ]
 
-    def _track_provider_error(self, provider_name: str, error: Exception, decision: Optional[RoutingDecision] = None):
-        """Record rate-limited API failure alert (max 4 per day) and attach to decision."""
+    def _track_provider_error(
+        self,
+        provider_name: str,
+        error: Exception,
+        decision: Optional[RoutingDecision] = None,
+        provider_enum: Optional[ProviderName] = None,
+    ):
+        """Record auth failures and rate-limited API failure alerts (max 4 per day)."""
+        if isinstance(error, AuthenticationError) and provider_enum is not None:
+            failed_set = getattr(self, "_failed_auth_providers", None)
+            if isinstance(failed_set, set):
+                failed_set.add(provider_enum)
         try:
             from .api_keys_manager import custom_keys_manager
             alert = custom_keys_manager.alert_tracker.record_alert(provider_name, str(error))
@@ -141,6 +170,134 @@ class ModelRouter:
                 decision.api_alert = alert
         except Exception:
             pass
+
+    def _get_priority_provider_order(self) -> list[ProviderName]:
+        """Return active configured providers sorted by CustomKeysManager priority (P1 -> P2 -> P3)."""
+        order: list[ProviderName] = []
+        name_map = {
+            "groq": ProviderName.GROQ,
+            "gemini": ProviderName.GEMINI,
+            "nvidia_nim": ProviderName.NVIDIA_NIM,
+            "nvidia": ProviderName.NVIDIA_NIM,
+            "ollama": ProviderName.OLLAMA,
+        }
+        try:
+            from .api_keys_manager import custom_keys_manager
+            sorted_keys = sorted(custom_keys_manager._keys, key=lambda k: getattr(k, "priority", 99))
+            for entry in sorted_keys:
+                if not getattr(entry, "is_active", True) or not getattr(entry, "key", ""):
+                    continue
+                prov = name_map.get(str(entry.provider).lower().strip())
+                if prov and prov not in order:
+                    order.append(prov)
+        except Exception:
+            pass
+        return order
+
+    def _resolve_candidates(
+        self,
+        classification: ClassificationResult,
+        image_data: Optional[bytes] = None,
+    ) -> list[ModelConfig]:
+        """
+        Build ordered candidate ModelConfigs for the task.
+
+        - Vision inputs prioritize Gemini (the image-capable adapter).
+        - Explicit @provider overrides stick strictly to the forced provider.
+        - Otherwise respects CustomKeysManager priority order and chooses the
+          highest-intelligence model per provider while skipping auth-failed providers.
+        """
+        failed_auth = getattr(self, "_failed_auth_providers", set())
+        route = ROUTING_TABLE.get(classification.task_type, ROUTING_TABLE[TaskType.GENERAL])
+        tier = "fast" if classification.task_type in self.FAST_TASK_TYPES else "heavy"
+        tier_map = self.PROVIDER_MODELS_BY_TIER[tier]
+
+        def add_model(candidates: list[ModelConfig], seen_ids: set[str], model_key: str):
+            cfg = MODELS.get(model_key)
+            if not cfg or cfg.supports_images:
+                return
+            if self._providers.get(cfg.provider) is None:
+                return
+            if cfg.provider in failed_auth:
+                return
+            ident = f"{cfg.provider.value}:{cfg.model_id}"
+            if ident not in seen_ids:
+                seen_ids.add(ident)
+                candidates.append(cfg)
+
+        candidates: list[ModelConfig] = []
+        seen: set[str] = set()
+
+        # 1. Explicit @provider override (respect user privacy / provider intent)
+        override_str = getattr(classification, "provider_override", None)
+        if classification.was_forced and override_str:
+            alias_map = {"nvidia": "nvidia_nim"}
+            normalized = alias_map.get(override_str.lower().strip(), override_str.lower().strip())
+            try:
+                forced_prov = ProviderName(normalized)
+            except ValueError:
+                forced_prov = None
+
+            if forced_prov:
+                # For explicit forced provider, even if previously auth-failed, check unless disabled;
+                # use tier model list (heavy for GENERAL/DEEP_REASONING so max IQ is delivered).
+                if forced_prov not in failed_auth and self._providers.get(forced_prov) is not None:
+                    for key in tier_map.get(forced_prov, []):
+                        cfg = MODELS.get(key)
+                        if cfg and f"{cfg.provider.value}:{cfg.model_id}" not in seen:
+                            seen.add(f"{cfg.provider.value}:{cfg.model_id}")
+                            candidates.append(cfg)
+                return candidates
+
+        # 2. Multimodal / screenshot analysis requires a vision-capable provider first
+        if image_data is not None:
+            for key in ("gemini-pro", "gemini-flash"):
+                add_model(candidates, seen, key)
+
+        # 3. Priority-aware provider order: CustomKeysManager P1..PN -> route defaults -> standard order
+        priority_list = self._get_priority_provider_order()
+        ollama_explicit_priority = ProviderName.OLLAMA in priority_list
+        provider_order: list[ProviderName] = []
+        for prov in priority_list:
+            if prov not in provider_order:
+                provider_order.append(prov)
+        for prov in (
+            MODELS[route.primary].provider,
+            MODELS[route.fallback].provider,
+            ProviderName.GROQ,
+            ProviderName.GEMINI,
+            ProviderName.NVIDIA_NIM,
+            ProviderName.OLLAMA,
+        ):
+            if prov not in provider_order:
+                provider_order.append(prov)
+
+        # First pass: add the top model per active provider (cross-provider diversity first)
+        for prov in provider_order:
+            if prov == ProviderName.OLLAMA and not ollama_explicit_priority:
+                continue
+            keys = tier_map.get(prov, [])
+            if keys:
+                # Honor route.primary / route.fallback if it belongs to this provider & tier
+                if MODELS[route.primary].provider == prov:
+                    add_model(candidates, seen, route.primary)
+                elif MODELS[route.fallback].provider == prov:
+                    add_model(candidates, seen, route.fallback)
+                add_model(candidates, seen, keys[0])
+
+        # Second pass: add alternate cloud models before offline Ollama fallback
+        for prov in provider_order:
+            if prov == ProviderName.OLLAMA:
+                continue
+            for key in tier_map.get(prov, [])[1:]:
+                add_model(candidates, seen, key)
+
+        # Third pass: append local offline Ollama fallback last if not already prioritized
+        if not ollama_explicit_priority:
+            for key in tier_map.get(ProviderName.OLLAMA, []):
+                add_model(candidates, seen, key)
+
+        return candidates
 
     def route_text(
         self,
@@ -151,29 +308,33 @@ class ModelRouter:
         image_data: Optional[bytes] = None,
     ) -> tuple[GenerationResult, RoutingDecision]:
         """
-        Route a text generation request to the optimal model.
+        Route a text generation request to the optimal high-intelligence model.
 
         Process:
-        1. Look up the routing table for the classified task type.
-        2. Attempt generation with the primary model.
-        3. If primary fails, automatically retry with the fallback model.
-        4. If both fail, raise ProviderError.
-
-        Args:
-            prompt: The user's input (cleaned, without @overrides).
-            classification: The classification result from the classifier.
-            system_prompt: Optional system instruction.
-            history: Optional conversation history.
-
-        Returns:
-            Tuple of (GenerationResult, RoutingDecision).
-
-        Raises:
-            ProviderError: If both primary and fallback models fail.
+        1. Build priority-aware candidate chain honoring CustomKeysManager order & task tier.
+        2. Attempt generation with the primary model (8.0s soft timeout before concurrent fallback).
+        3. Automatically cascade across remaining candidates & track auth failures cleanly.
+        4. If all configured candidates fail, raise ProviderError.
         """
         route = ROUTING_TABLE.get(classification.task_type, ROUTING_TABLE[TaskType.GENERAL])
-        primary_config = MODELS[route.primary]
-        fallback_config = MODELS[route.fallback]
+        candidates = self._resolve_candidates(classification, image_data=image_data)
+
+        if not candidates:
+            default_primary = MODELS[route.primary]
+            default_fallback = MODELS[route.fallback]
+            forced_hint = getattr(classification, "provider_override", None)
+            if forced_hint:
+                raise ProviderError(
+                    "Router",
+                    f"Forced provider '{forced_hint}' is not configured or its API key failed authentication.",
+                )
+            raise ProviderError(
+                "Router",
+                f"No healthy text generation providers are configured (route: {default_primary.display_name} -> {default_fallback.display_name}).",
+            )
+
+        primary_config = candidates[0]
+        fallback_config = candidates[1] if len(candidates) > 1 else candidates[0]
 
         decision = RoutingDecision(
             task_type=classification.task_type,
@@ -185,35 +346,41 @@ class ModelRouter:
             classification_reasoning=classification.reasoning,
         )
 
-        # --- Attempt 1 & 2: Adaptive Timeout Fallback ---
+        # --- Attempt 1 & 2: Adaptive Timeout Fallback (8.0s soft timeout) ---
         import concurrent.futures
-        
+
         primary_provider = self._providers.get(primary_config.provider)
-        fallback_provider = self._providers.get(fallback_config.provider)
+        fallback_provider = self._providers.get(fallback_config.provider) if len(candidates) > 1 else None
         last_error = None
+        attempted_indices: set[int] = set()
 
         if primary_provider and fallback_provider and primary_config.provider != fallback_config.provider:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+            executor = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+            try:
                 primary_future = executor.submit(
-                    self._execute_text, primary_provider, primary_config, prompt, system_prompt, history, image_data)
-                
+                    self._execute_text, primary_provider, primary_config, prompt, system_prompt, history, image_data
+                )
+                attempted_indices.add(0)
+
                 try:
-                    # Soft timeout of 4 seconds for the primary model
-                    result = primary_future.result(timeout=4.0)
+                    # Allow up to 8s for 120B / Flash models before triggering concurrent fallback
+                    result = primary_future.result(timeout=8.0)
                     decision.used_fallback = False
                     decision.model_actually_used = primary_config.display_name
                     decision.provider_actually_used = primary_config.provider.value
                     return result, decision
                 except concurrent.futures.TimeoutError:
-                    print(f"  [!] Primary ({primary_config.display_name}) took >4s. Firing fallback concurrently...")
+                    print(f"  [!] Primary ({primary_config.display_name}) took >8s. Firing fallback concurrently...")
+                    attempted_indices.add(1)
                     fallback_future = executor.submit(
-                        self._execute_text, fallback_provider, fallback_config, prompt, system_prompt, history, image_data)
-                    
+                        self._execute_text, fallback_provider, fallback_config, prompt, system_prompt, history, image_data
+                    )
+
                     done, not_done = concurrent.futures.wait(
                         [primary_future, fallback_future],
-                        return_when=concurrent.futures.FIRST_COMPLETED
+                        return_when=concurrent.futures.FIRST_COMPLETED,
                     )
-                    
+
                     for future in done:
                         try:
                             result = future.result()
@@ -228,9 +395,12 @@ class ModelRouter:
                             return result, decision
                         except Exception as e:
                             last_error = e
+                            failed_cfg = primary_config if future == primary_future else fallback_config
+                            self._track_provider_error(
+                                failed_cfg.provider.value, e, decision, provider_enum=failed_cfg.provider
+                            )
                             continue
-                            
-                    # If first finished failed, wait for the other
+
                     for future in not_done:
                         try:
                             result = future.result()
@@ -245,21 +415,28 @@ class ModelRouter:
                             return result, decision
                         except Exception as e:
                             last_error = e
-                            
+                            failed_cfg = primary_config if future == primary_future else fallback_config
+                            self._track_provider_error(
+                                failed_cfg.provider.value, e, decision, provider_enum=failed_cfg.provider
+                            )
+
                 except Exception as e:
                     print(f"  [!] Primary ({primary_config.display_name}) failed immediately: {e}")
                     last_error = e
-                    self._track_provider_error(primary_config.provider.value, e, decision)
-                    # Primary failed fast, just run fallback normally
+                    self._track_provider_error(
+                        primary_config.provider.value, e, decision, provider_enum=primary_config.provider
+                    )
+                    # Primary failed fast — try fallback candidate[1]
+                    attempted_indices.add(1)
                     try:
                         result = self._execute_text(
                             provider=fallback_provider,
                             model_config=fallback_config,
                             prompt=prompt,
                             system_prompt=system_prompt,
-                    history=history,
-                    image_data=image_data,
-                )
+                            history=history,
+                            image_data=image_data,
+                        )
                         decision.used_fallback = True
                         decision.model_actually_used = fallback_config.display_name
                         decision.provider_actually_used = fallback_config.provider.value
@@ -267,82 +444,47 @@ class ModelRouter:
                     except Exception as fe:
                         print(f"  [!] Fallback ({fallback_config.display_name}) failed: {fe}")
                         last_error = fe
-                        self._track_provider_error(fallback_config.provider.value, fe, decision)
+                        self._track_provider_error(
+                            fallback_config.provider.value, fe, decision, provider_enum=fallback_config.provider
+                        )
+            finally:
+                executor.shutdown(wait=False)
 
-        else:
-            # Fallback to linear execution if one is missing or both use same provider
-            if primary_provider:
-                try:
-                    result = self._execute_text(
-                        provider=primary_provider,
-                        model_config=primary_config,
-                        prompt=prompt,
-                        system_prompt=system_prompt,
-                    history=history,
-                    image_data=image_data,
-                )
-                    decision.used_fallback = False
-                    decision.model_actually_used = primary_config.display_name
-                    decision.provider_actually_used = primary_config.provider.value
-                    return result, decision
-                except Exception as e:
-                    print(f"  [!] Primary ({primary_config.display_name}) failed: {e}")
-                    last_error = e
-                    self._track_provider_error(primary_config.provider.value, e, decision)
-                    
-            if fallback_provider:
-                try:
-                    result = self._execute_text(
-                        provider=fallback_provider,
-                        model_config=fallback_config,
-                        prompt=prompt,
-                        system_prompt=system_prompt,
-                    history=history,
-                    image_data=image_data,
-                )
-                    decision.used_fallback = True
-                    decision.model_actually_used = fallback_config.display_name
-                    decision.provider_actually_used = fallback_config.provider.value
-                    return result, decision
-                except Exception as e:
-                    print(f"  [!] Fallback ({fallback_config.display_name}) failed: {e}")
-                    last_error = e
-                    self._track_provider_error(fallback_config.provider.value, e, decision)
+        # --- Attempt 3: Cascade through remaining priority candidates sequentially ---
+        failed_auth = getattr(self, "_failed_auth_providers", set())
+        for idx, model_cfg in enumerate(candidates):
+            if idx in attempted_indices:
+                continue
+            if model_cfg.provider in failed_auth:
+                continue
+            provider_inst = self._providers.get(model_cfg.provider)
+            if not provider_inst:
+                continue
 
-        # --- Attempt 3: Loop through remaining configured providers ---
-        fallback_chain = [
-            (ProviderName.GEMINI, "gemini-flash"),
-            (ProviderName.GROQ, "groq-llama"),
-            (ProviderName.NVIDIA_NIM, "nim-llama"),
-            (ProviderName.OLLAMA, "local-llama"),
-        ]
-        
-        for provider_name, model_key in fallback_chain:
-            provider_inst = self._providers.get(provider_name)
-            if provider_inst and model_key in MODELS:
-                try:
-                    model_cfg = MODELS[model_key]
+            try:
+                if idx > 0:
                     print(
-                        f"  [*] Attempting fallback to {provider_name.value} ({model_cfg.display_name})..."
+                        f"  [*] Attempting fallback to {model_cfg.provider.value} ({model_cfg.display_name})..."
                     )
-                    result = self._execute_text(
-                        provider=provider_inst,
-                        model_config=model_cfg,
-                        prompt=prompt,
-                        system_prompt=system_prompt,
+                result = self._execute_text(
+                    provider=provider_inst,
+                    model_config=model_cfg,
+                    prompt=prompt,
+                    system_prompt=system_prompt,
                     history=history,
                     image_data=image_data,
                 )
-                    decision.used_fallback = True
-                    decision.model_actually_used = model_cfg.display_name
-                    decision.provider_actually_used = model_cfg.provider.value
-                    return result, decision
-                except Exception as fe:
-                    print(
-                        f"  [!] Fallback to {provider_name.value} failed: {fe}"
-                    )
-                    last_error = fe
-                    continue
+                decision.used_fallback = idx > 0
+                decision.model_actually_used = model_cfg.display_name
+                decision.provider_actually_used = model_cfg.provider.value
+                return result, decision
+            except Exception as fe:
+                print(f"  [!] {model_cfg.provider.value} ({model_cfg.display_name}) failed: {fe}")
+                last_error = fe
+                self._track_provider_error(
+                    model_cfg.provider.value, fe, decision, provider_enum=model_cfg.provider
+                )
+                continue
 
         raise ProviderError(
             "Router",

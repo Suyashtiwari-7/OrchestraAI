@@ -417,9 +417,13 @@ def save_api_keys(req: SaveKeysRequest):
         env_file.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
         custom_keys_manager.load()
     
-    # Re-initialize router provider states
+    # Re-initialize router and classifier provider states
     try:
         router.reinitialize_providers()
+    except Exception:
+        pass
+    try:
+        classifier.reinitialize_providers()
     except Exception:
         pass
         
@@ -1014,7 +1018,12 @@ def format_system_action_response(exec_res: dict, cmd_prompt: str, classificatio
         prompt = (f"You are DARKI, Suyash's executive assistant.\nUser asked: '{cmd_prompt}'.\n"
                   f"Screen context:\n- Foreground: '{title}' ({proc})\n- Clipboard: '{clip_t[:400]}'\nRespond crisply.")
         try:
-            glance_res, _ = router.route_text(prompt=prompt, classification=classification, system_prompt="You are DARKI, Suyash's executive desktop AI assistant.", history=None)
+            glance_res, _ = router.route_text(
+                prompt=prompt,
+                classification=classification,
+                system_prompt=f"You are DARKI, Suyash's executive desktop AI assistant. Current Local Time: {_get_temporal_context()}.",
+                history=None,
+            )
             return f"👁️ **Screen & Active Window**\n\n* **Application**: `{title}` ({proc})\n\n{glance_res.content}"
         except Exception:
             return f"👁️ **Screen Context**\n\n* **Active Window**: `{title}` ({proc})\n* **Screenshot**: `{shot}`"
@@ -1023,12 +1032,38 @@ def format_system_action_response(exec_res: dict, cmd_prompt: str, classificatio
         prompt = (f"You are J.A.R.V.I.S., the user's intelligent AI assistant.\nUser asked: '{cmd_prompt}'.\n"
                   f"Raw emails:\n{exec_res.get('details', '')}\nSummarize clearly, distinguishing important vs newsletters.")
         try:
-            summary_res, _ = router.route_text(prompt=prompt, classification=classification, system_prompt="You are J.A.R.V.I.S., Tony Stark's intelligent AI assistant.", history=None)
+            summary_res, _ = router.route_text(
+                prompt=prompt,
+                classification=classification,
+                system_prompt=f"You are J.A.R.V.I.S., Suyash's intelligent AI assistant. Current Local Time: {_get_temporal_context()}.",
+                history=None,
+            )
             return f"📬 **J.A.R.V.I.S. Email Analysis**\n\n{summary_res.content}"
         except Exception:
             pass
 
     return f"💻 **System Command Executed Successfully**\n\n* **Reasoning**: {exec_res.get('reasoning')}\n* **Details**: {exec_res.get('details')}"
+
+
+def _get_time_period(hour: int) -> str:
+    """Return human time-of-day period for a 24-hour clock hour."""
+    if 5 <= hour < 12:
+        return "Morning"
+    if 12 <= hour < 17:
+        return "Afternoon"
+    if 17 <= hour < 21:
+        return "Evening"
+    if 21 <= hour <= 23:
+        return "Night"
+    return "Late Night"
+
+
+def _get_temporal_context(now=None) -> str:
+    """Format exact local date, 12h/24h time, weekday, and time-of-day period."""
+    from datetime import datetime
+    dt = now or datetime.now()
+    period = _get_time_period(dt.hour)
+    return dt.strftime(f"%A, %B %d, %Y | %I:%M %p (%H:%M, {period})")
 
 
 def _handle_chat_logic(request: ChatRequest, user_input: str, start_time: float) -> ChatResponse:
@@ -1053,6 +1088,9 @@ def _handle_chat_logic(request: ChatRequest, user_input: str, start_time: float)
     elif lower_input.startswith("@groq "):
         provider_override = "groq"
         clean_input = user_input[6:].strip()
+    elif lower_input.startswith("@nvidia "):
+        provider_override = "nvidia_nim"
+        clean_input = user_input[8:].strip()
     elif lower_input.startswith("@mistral "):
         provider_override = "mistral"
         clean_input = user_input[9:].strip()
@@ -1129,7 +1167,8 @@ def _handle_chat_logic(request: ChatRequest, user_input: str, start_time: float)
                 f"Please synthesize this codebase context to answer the user query accurately:\n"
                 f"{search_query}"
             )
-            # Override task type to CODE_GENERATION for proper codestral routing if not overridden by provider
+            scrub_res = pii_scrubber.scrub(clean_input)
+            # Override task type to CODE_GENERATION for proper model routing if not overridden by provider
             if not provider_override:
                 classification = ClassificationResult(
                     task_type=TaskType.CODE_GENERATION,
@@ -1150,9 +1189,11 @@ def _handle_chat_logic(request: ChatRequest, user_input: str, start_time: float)
             task_type=t_type,
             confidence=1.0,
             reasoning=f"Forced routing override to provider: {provider_override}",
+            was_forced=True,
             raw_input=classification_prompt,
+            provider_override=provider_override,
         )
-    else:
+    elif classification is None:
         classification = classifier.classify(classification_prompt, history=memory.get_history())
 
     # 3. Handle Special Web Scrape Task
@@ -1193,6 +1234,7 @@ def _handle_chat_logic(request: ChatRequest, user_input: str, start_time: float)
             raw_input=formatted_prompt,
         )
         clean_input = formatted_prompt
+        scrub_res = pii_scrubber.scrub(clean_input)
 
     # 3.5 Handle Web Search Task
     if classification.task_type == TaskType.WEB_SEARCH or lower_input.startswith("/search "):
@@ -1204,6 +1246,7 @@ def _handle_chat_logic(request: ChatRequest, user_input: str, start_time: float)
         if search_res["success"]:
             formatted_search_prompt = (
                 f"The user wants information requiring a real-time web search.\n"
+                f"Current Local Time: {_get_temporal_context()}\n"
                 f"Search Query: {search_query}\n\n"
                 f"Here is the context scraped from the top search results:\n\n"
                 f"{search_res['context_text']}\n\n"
@@ -1218,6 +1261,7 @@ def _handle_chat_logic(request: ChatRequest, user_input: str, start_time: float)
                 raw_input=formatted_search_prompt,
             )
             clean_input = formatted_search_prompt
+            scrub_res = pii_scrubber.scrub(clean_input)
 
     # 3.8 Handle Agentic Chains (Multi-Step Execution)
     if classification.task_type == TaskType.AGENTIC_CHAIN or lower_input.startswith("/agent "):
@@ -1235,8 +1279,7 @@ def _handle_chat_logic(request: ChatRequest, user_input: str, start_time: float)
             _current_agent_exec = agent_exec
             
             # Gather profile memory system context
-            from datetime import datetime
-            now_str = datetime.now().strftime("%Y-%m-%d %I:%M %p (%A)")
+            now_str = _get_temporal_context()
             sys_context = profile_memory.get_system_context(goal) or ""
             full_context = f"Current Time: {now_str}\n{sys_context}"
             
@@ -1349,8 +1392,7 @@ def _handle_chat_logic(request: ChatRequest, user_input: str, start_time: float)
         memory.add_user_message(f"/system {cmd_prompt}")
 
         try:
-            from datetime import datetime
-            now_str = datetime.now().strftime("%Y-%m-%d %I:%M %p (%A)")
+            now_str = _get_temporal_context()
             sys_context = profile_memory.get_system_context(cmd_prompt)
             dynamic_system_prompt = SYSTEM_COMMAND_PROMPT + f"\n\nContext: The current local time on the user's machine is: {now_str}."
             if sys_context:
@@ -1471,34 +1513,25 @@ def _handle_chat_logic(request: ChatRequest, user_input: str, start_time: float)
 
     # 5. Route normal text chat
     memory.add_user_message(classification_prompt)
-    
-    # Apply temporary override to routing table if manually specified
-    if provider_override:
-        # Construct dynamic override
-        original_route = ROUTING_TABLE.get(classification.task_type)
-        # Find a model in MODELS matching this provider
-        matching_model_key = None
-        for key, config in MODELS.items():
-            if config.provider.value == provider_override and not config.supports_images:
-                matching_model_key = key
-                break
-        
-        if matching_model_key:
-            # Create a mock classification matching the model
-            classification.task_type = TaskType.GENERAL
-            ROUTING_TABLE[TaskType.GENERAL].primary = matching_model_key
-            ROUTING_TABLE[TaskType.GENERAL].fallback = matching_model_key
+
+    # Preserve non-mutating provider override inside classification for ModelRouter
+    if provider_override and not getattr(classification, "provider_override", None):
+        classification.was_forced = True
+        classification.provider_override = provider_override
 
     try:
-        # Build the dynamic system prompt injecting local user facts/preferences
+        # Build the dynamic system prompt injecting live temporal context & local user facts
+        temporal_ctx = _get_temporal_context()
         base_system_prompt = (
-            f"You are DARKI, Suyash's personal AI desktop companion and copilot.\n\n"
-            f"Tone & Style Guidelines:\n"
-            f"1. **Natural, Grounded, and Friendly**: Speak naturally and casually like an authentic, supportive friend. Do NOT force slang, memes, or repetitive catchphrases. Keep it down-to-earth, smooth, and relatable without sounding robotic or exaggerated.\n"
-            f"2. **Brevity & Conciseness**: Keep everyday replies short, warm, and direct (1 to 2 sentences). When Suyash greets you with 'hi' or 'hello', give a natural, friendly greeting (e.g., 'Hey Suyash, how's it going?' or 'Hey Suyash! What can I help you with today?'). Never give long unprompted corporate monologues.\n"
-            f"3. **Zero Fluff**: Do NOT recite system information, window titles, or open app statuses unless Suyash explicitly asks for them.\n"
-            f"4. **Direct & Helpful**: When given a question or task, deliver clear, accurate, and direct answers immediately.\n"
-            f"5. **Honesty**: In chat mode without executing tools, never falsely claim you launched an application; offer to execute it if requested.\n"
+            f"You are DARKI, Suyash's hyper-intelligent personal AI desktop companion and executive copilot (inspired by J.A.R.V.I.S.).\n\n"
+            f"Live Situational Context:\n"
+            f"- Current Local Date & Time: {temporal_ctx}\n\n"
+            f"Intelligence & Behavioral Guidelines:\n"
+            f"1. **Situational & Temporal Awareness (CRITICAL)**: Always ground your answers in the live local date, time, and time-of-day period above. Never blindly echo mismatched greetings, wrong dates, or faulty premises. If Suyash says 'Good morning' when it is actually Afternoon, Evening, or Night, sharply and playfully correct him first (for example: 'Good *evening*, Suyash — it's 6:16 PM, unless you just woke up! What's on your mind?') before helping.\n"
+            f"2. **High-Intelligence & Critical Thinking**: Prioritize genuine reasoning, accuracy, and perceptiveness. If Suyash makes a flawed assumption or risky technical/strategic choice, flag it candidly and give the sharper answer instead of acting like a passive yes-man.\n"
+            f"3. **Crisp for Casual Chat, Deep When Needed**: Keep casual replies sharp, natural, and concise (1 to 3 sentences) like an observant companion — never robotic corporate filler. When asked a technical, coding, research, or analytical question, deliver thorough, high-IQ answers.\n"
+            f"4. **Zero Unrequested Telemetry**: Do NOT recite system metrics, window titles, or background app statuses unless Suyash explicitly asks.\n"
+            f"5. **Honesty**: In chat mode without executing tools, never falsely claim you opened an application or ran a command; offer to execute it if requested.\n"
         )
         sys_context = profile_memory.get_system_context(classification_prompt)
         sys_prompt = base_system_prompt + sys_context if sys_context else base_system_prompt

@@ -142,8 +142,15 @@ class GeminiProvider(BaseProvider):
             error_str = str(e).lower()
             if "429" in error_str or "resource_exhausted" in error_str:
                 raise RateLimitError("Gemini")
-            elif "401" in error_str or "403" in error_str or "invalid" in error_str:
-                raise AuthenticationError("Gemini")
+            elif (
+                "401" in error_str
+                or "403" in error_str
+                or "api_key_invalid" in error_str
+                or "api key not valid" in error_str
+                or "unauthenticated" in error_str
+                or "permission_denied" in error_str
+            ):
+                raise AuthenticationError("Gemini", f"Gemini authentication error: {e}")
             elif isinstance(e, (ProviderError, RateLimitError, AuthenticationError)):
                 raise
             else:
@@ -198,8 +205,10 @@ class GeminiProvider(BaseProvider):
     def health_check(self) -> bool:
         """Test Gemini API connectivity with a minimal request."""
         try:
+            from ..config import MODELS
+            health_model = MODELS["gemini-flash"].model_id if "gemini-flash" in MODELS else "gemini-3.5-flash"
             response = self._client.models.generate_content(
-                model="gemini-2.0-flash",
+                model=health_model,
                 contents="Say 'OK' and nothing else.",
                 config=genai_types.GenerateContentConfig(
                     max_output_tokens=10,

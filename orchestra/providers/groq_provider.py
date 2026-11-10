@@ -5,6 +5,7 @@ Adapter for Groq's ultra-fast LPU inference API via the official groq SDK.
 Handles text generation with Llama, Qwen, and DeepSeek models.
 """
 
+import re
 import time
 from typing import Optional
 
@@ -97,6 +98,12 @@ class GroqProvider(BaseProvider):
             # Extract response
             choice = response.choices[0]
             response_text = choice.message.content or getattr(choice.message, "reasoning_content", None) or ""
+
+            # Strip leading internal <think>...</think> blocks when final answer text exists
+            if "<think>" in response_text:
+                cleaned = re.sub(r"^\s*<think>.*?</think>\s*", "", response_text, flags=re.DOTALL).strip()
+                if cleaned:
+                    response_text = cleaned
 
             if not response_text:
                 raise ProviderError("Groq", "Empty response from model.")

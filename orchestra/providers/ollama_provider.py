@@ -5,6 +5,7 @@ Adapter for local Ollama server.
 Handles text generation using local models.
 """
 
+import re
 import time
 import requests
 from typing import Optional, List, Dict, Any
@@ -76,6 +77,10 @@ class OllamaProvider(BaseProvider):
                 
             data = response.json()
             response_text = data.get("message", {}).get("content", "").strip()
+            if "<think>" in response_text:
+                cleaned = re.sub(r"^\s*<think>.*?</think>\s*", "", response_text, flags=re.DOTALL).strip()
+                if cleaned:
+                    response_text = cleaned
             
             latency = self._calc_latency(start)
 

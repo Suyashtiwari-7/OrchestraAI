@@ -18,7 +18,7 @@ from .config import TaskType, api_keys, settings, MODELS, ProviderName
 from .providers.groq_provider import GroqProvider
 from .providers.nvidia_provider import NvidiaProvider
 from .providers.ollama_provider import OllamaProvider
-from .providers.base import ProviderError
+from .providers.base import ProviderError, AuthenticationError
 
 
 # ============================================
@@ -75,37 +75,56 @@ class ClassificationResult:
     raw_input: str = ""
     is_sensitive: bool = False
     sensitivity_level: str = "safe"
+    provider_override: Optional[str] = None
 
 
 class TaskClassifier:
     """
-    Classifies user input into task categories using Groq Llama 3.3 70B.
+    Classifies user input into task categories using Groq ultra-fast inference.
 
     Also handles manual overrides via @provider prefixes and
     special command detection (e.g., /image, /scrape).
     """
 
     def __init__(self):
-        """Initialize the classifier with Gemini (ultra-fast & reliable), Groq, NVIDIA NIM, and Ollama clients."""
-        # Gemini provider (ultra-fast ~200ms classification)
-        gemini_key = api_keys.get_key(ProviderName.GEMINI)
-        if gemini_key:
-            from .providers.gemini_provider import GeminiProvider
-            self._gemini_provider = GeminiProvider(api_key=gemini_key)
-        else:
-            self._gemini_provider = None
+        """Initialize the classifier with Groq (primary), Gemini, NVIDIA NIM, and Ollama clients."""
+        self._failed_auth_providers: set[ProviderName] = set()
+        self._init_providers()
 
-        # Groq
-        groq_key = api_keys.get_key(ProviderName.GROQ)
-        if groq_key:
-            self._groq_provider = GroqProvider(api_key=groq_key)
+    def reinitialize_providers(self):
+        """Re-initialize classifier providers after API keys change."""
+        self._failed_auth_providers.clear()
+        self._init_providers()
+
+    def _init_providers(self):
+        """Create provider clients based on validated API keys."""
+        key_status = api_keys.validate()
+
+        # Groq (Primary ultra-fast ~200ms classification)
+        if key_status.get(ProviderName.GROQ):
+            try:
+                self._groq_provider = GroqProvider(api_key=api_keys.get_key(ProviderName.GROQ))
+            except AuthenticationError:
+                self._groq_provider = None
         else:
             self._groq_provider = None
 
-        # Fallback: NVIDIA NIM
-        nvidia_key = api_keys.get_key(ProviderName.NVIDIA_NIM)
-        if nvidia_key:
-            self._nvidia_provider = NvidiaProvider(api_key=nvidia_key)
+        # Gemini (Secondary cloud classifier fallback)
+        if key_status.get(ProviderName.GEMINI):
+            try:
+                from .providers.gemini_provider import GeminiProvider
+                self._gemini_provider = GeminiProvider(api_key=api_keys.get_key(ProviderName.GEMINI))
+            except AuthenticationError:
+                self._gemini_provider = None
+        else:
+            self._gemini_provider = None
+
+        # NVIDIA NIM fallback
+        if key_status.get(ProviderName.NVIDIA_NIM):
+            try:
+                self._nvidia_provider = NvidiaProvider(api_key=api_keys.get_key(ProviderName.NVIDIA_NIM))
+            except AuthenticationError:
+                self._nvidia_provider = None
         else:
             self._nvidia_provider = None
 
@@ -236,23 +255,25 @@ class TaskClassifier:
         Examples:
             @gemini What is quantum computing?
             @groq Format this JSON
-            @cerebras Explain merge sort
+            @nvidia Explain merge sort
         """
         override_map = {
-            "@nvidia": TaskType.DEEP_REASONING,
-            "@groq": TaskType.FAST_UTILITY,
-            "@ollama": TaskType.GENERAL,
+            "@nvidia ": (TaskType.DEEP_REASONING, "nvidia_nim"),
+            "@groq ": (TaskType.FAST_UTILITY, "groq"),
+            "@ollama ": (TaskType.GENERAL, "ollama"),
+            "@gemini ": (TaskType.GENERAL, "gemini"),
         }
 
         lower = text.lower()
-        for prefix, task_type in override_map.items():
+        for prefix, (task_type, prov_name) in override_map.items():
             if lower.startswith(prefix):
                 return ClassificationResult(
                     task_type=task_type,
                     confidence=1.0,
-                    reasoning=f"User forced routing with {prefix} override.",
+                    reasoning=f"User forced routing with {prefix.strip()} override.",
                     was_forced=True,
                     raw_input=text[len(prefix):].strip(),
+                    provider_override=prov_name,
                 )
 
         return None
@@ -264,8 +285,8 @@ class TaskClassifier:
 
     def _ai_classify(self, text: str, history: Optional[list[dict]] = None) -> ClassificationResult:
         """
-        Use Groq to classify the task with AI, with context from recent turns.
-        Falls back to NVIDIA NIM, then Ollama if Groq fails.
+        Use Groq first (~200ms) to classify the task with AI and recent conversation context.
+        Falls back to Gemini, NVIDIA NIM, then Ollama if needed.
         """
         prompt = f"Classify this user input:\n\n{text}"
         if history:
@@ -278,22 +299,8 @@ class TaskClassifier:
                 context_str = " | ".join(recent_turns)
                 prompt = f"Recent conversation context: [{context_str}]\n\nClassify this new user input:\n\n{text}"
 
-        # Primary: Gemini Flash (fast, active, highly reliable ~200ms)
-        if self._gemini_provider:
-            try:
-                result = self._gemini_provider.generate_text(
-                    prompt=prompt,
-                    model_id="gemini-flash",
-                    system_prompt=CLASSIFIER_SYSTEM_PROMPT,
-                    max_tokens=120,
-                    temperature=0.1,
-                )
-                return self._parse_classification(result.content, text)
-            except Exception:
-                pass
-
-        # Alternative: Groq (ultra-fast)
-        if self._groq_provider:
+        # Primary: Groq (ultra-fast ~200ms LPU inference)
+        if self._groq_provider and ProviderName.GROQ not in self._failed_auth_providers:
             try:
                 result = self._groq_provider.generate_text(
                     prompt=prompt,
@@ -303,11 +310,30 @@ class TaskClassifier:
                     temperature=0.1,
                 )
                 return self._parse_classification(result.content, text)
+            except AuthenticationError:
+                self._failed_auth_providers.add(ProviderName.GROQ)
+            except Exception:
+                pass
+
+        # Fallback: Gemini Flash (valid model ID from config)
+        if self._gemini_provider and ProviderName.GEMINI not in self._failed_auth_providers:
+            try:
+                gemini_cls_model = MODELS["gemini-flash"].model_id if "gemini-flash" in MODELS else "gemini-3.5-flash"
+                result = self._gemini_provider.generate_text(
+                    prompt=prompt,
+                    model_id=gemini_cls_model,
+                    system_prompt=CLASSIFIER_SYSTEM_PROMPT,
+                    max_tokens=200,
+                    temperature=0.1,
+                )
+                return self._parse_classification(result.content, text)
+            except AuthenticationError:
+                self._failed_auth_providers.add(ProviderName.GEMINI)
             except Exception:
                 pass
 
         # Fallback: NVIDIA NIM
-        if self._nvidia_provider:
+        if self._nvidia_provider and ProviderName.NVIDIA_NIM not in self._failed_auth_providers:
             try:
                 result = self._nvidia_provider.generate_text(
                     prompt=prompt,
@@ -317,6 +343,8 @@ class TaskClassifier:
                     temperature=0.1,
                 )
                 return self._parse_classification(result.content, text)
+            except AuthenticationError:
+                self._failed_auth_providers.add(ProviderName.NVIDIA_NIM)
             except Exception:
                 pass
 
@@ -337,7 +365,7 @@ class TaskClassifier:
         return ClassificationResult(
             task_type=TaskType.GENERAL,
             confidence=0.3,
-            reasoning="All classifiers (Gemini, Groq, NVIDIA NIM, Ollama) failed/unavailable — defaulting to general.",
+            reasoning="All classifiers (Groq, Gemini, NVIDIA NIM, Ollama) failed/unavailable — defaulting to general.",
             raw_input=text,
         )
 

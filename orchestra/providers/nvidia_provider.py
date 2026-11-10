@@ -9,6 +9,7 @@ NVIDIA NIM provides free-tier access to enterprise-grade models
 via an OpenAI-compatible endpoint at integrate.api.nvidia.com/v1.
 """
 
+import re
 import time
 from typing import Optional
 
@@ -109,6 +110,12 @@ class NvidiaProvider(BaseProvider):
             choice = response.choices[0]
             response_text = choice.message.content or getattr(choice.message, "reasoning_content", None) or ""
 
+            # Strip leading internal <think>...</think> blocks when final answer text exists
+            if "<think>" in response_text:
+                cleaned = re.sub(r"^\s*<think>.*?</think>\s*", "", response_text, flags=re.DOTALL).strip()
+                if cleaned:
+                    response_text = cleaned
+
             if not response_text:
                 raise ProviderError("NVIDIA NIM", "Empty response from model.")
 
@@ -131,8 +138,19 @@ class NvidiaProvider(BaseProvider):
         except OpenAIRateLimitError:
             raise RateLimitError("NVIDIA NIM")
         except OpenAIAuthError:
-            raise AuthenticationError("NVIDIA NIM")
+            raise AuthenticationError("NVIDIA NIM", "401 Unauthorized — Invalid API key.")
         except OpenAIAPIError as e:
+            err_str = str(e).lower()
+            status_code = getattr(e, "status_code", None)
+            if status_code == 401 or "401" in err_str or "unauthorized" in err_str:
+                raise AuthenticationError("NVIDIA NIM", "401 Unauthorized — Invalid API key.")
+            if (
+                status_code == 403
+                or "403" in err_str
+                or "forbidden" in err_str
+                or "authorization failed" in err_str
+            ):
+                raise AuthenticationError("NVIDIA NIM", "403 Forbidden — Authorization failed or credits expired.")
             raise ProviderError("NVIDIA NIM", f"API error: {e}")
         except Exception as e:
             if isinstance(e, (ProviderError, RateLimitError, AuthenticationError)):

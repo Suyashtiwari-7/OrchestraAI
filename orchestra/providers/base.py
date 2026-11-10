@@ -36,8 +36,8 @@ class RateLimitError(ProviderError):
 class AuthenticationError(ProviderError):
     """Raised when the API key is invalid or missing."""
 
-    def __init__(self, provider: str):
-        super().__init__(provider, "Invalid or missing API key.", retriable=False)
+    def __init__(self, provider: str, detail: Optional[str] = None):
+        super().__init__(provider, detail or "Invalid or missing API key.", retriable=False)
 
 
 @dataclass
