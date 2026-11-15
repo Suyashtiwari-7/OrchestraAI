@@ -854,13 +854,17 @@ def paint_prism_ring(
         ring_path = QPainterPath()
         ring_path.addEllipse(center, r_ring, r_ring)
 
+        # Additive Screen blend mode for vibrant optical bloom & light dispersion
+        painter.save()
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Screen)
+
         # Soft chromatic bloom
-        bloom_w = max(2.5, radius * 0.20)
+        bloom_w = max(3.0, radius * 0.24)
         bloom_pen = QPen(grad, bloom_w)
         painter.strokePath(ring_path, bloom_pen)
 
         # Crisp caustic core line
-        caustic_w = max(1.4, radius * 0.10)
+        caustic_w = max(1.5, radius * 0.11)
         caustic_pen = QPen(grad, caustic_w)
         painter.strokePath(ring_path, caustic_pen)
 
@@ -868,14 +872,15 @@ def paint_prism_ring(
         rad = math.radians(-angle)
         fx = cx + r_ring * math.cos(rad)
         fy = cy + r_ring * math.sin(rad)
-        flare_r = max(3.5, radius * 0.24)
+        flare_r = max(4.0, radius * 0.28)
         flare = QRadialGradient(QPointF(fx, fy), flare_r)
-        flare.setColorAt(0.0, QColor(255, 255, 255, 250))
-        flare.setColorAt(0.35, QColor(255, 255, 255, 150))
+        flare.setColorAt(0.0, QColor(255, 255, 255, 255))
+        flare.setColorAt(0.35, QColor(255, 255, 255, 180))
         flare.setColorAt(1.0, QColor(255, 255, 255, 0))
         painter.setBrush(QBrush(flare))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawEllipse(QPointF(fx, fy), flare_r, flare_r)
+        painter.restore()
 
     # 3. Inner Smoked Crystal Button Disc
     disc_path = QPainterPath()
@@ -1105,35 +1110,35 @@ class SpatialCommunicatorFrame(QFrame):
         rect = QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
         path = build_communicator_path(rect, r=14.0)
 
-        # 1. Base Obsidian Void & Monolith Smoked Glass
+        # 1. Base Obsidian Void & Monolith Smoked Glass (translucent to allow true Windows 11 Acrylic blur)
         bg = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        bg.setColorAt(0.0, QColor(14, 16, 23, 245))
-        bg.setColorAt(0.55, QColor(9, 10, 15, 250))
-        bg.setColorAt(1.0, QColor(6, 7, 10, 255))
+        bg.setColorAt(0.0, QColor(14, 16, 23, 185))
+        bg.setColorAt(0.55, QColor(9, 10, 15, 195))
+        bg.setColorAt(1.0, QColor(6, 7, 10, 205))
         painter.fillPath(path, bg)
 
-        # 2. Subtle Atmospheric Hyper-Orange Ambient Glow from Top-Center
+        # 2. Subtle Monochrome Silver Specular Glow from Top-Center
         top_center = QPointF(rect.center().x(), rect.top() + 6.0)
         glow = QRadialGradient(top_center, rect.width() * 0.65)
-        glow.setColorAt(0.0, QColor(255, 91, 0, 22))
-        glow.setColorAt(0.6, QColor(255, 91, 0, 4))
+        glow.setColorAt(0.0, QColor(255, 255, 255, 18))
+        glow.setColorAt(0.6, QColor(255, 255, 255, 4))
         glow.setColorAt(1.0, QColor(0, 0, 0, 0))
         painter.fillPath(path, glow)
 
         # 2b. Downward Atmospheric Glow to Ground Bottom Mascot
         bottom_center = QPointF(rect.center().x(), rect.bottom() - 4.0)
         bot_glow = QRadialGradient(bottom_center, rect.width() * 0.45)
-        bot_glow.setColorAt(0.0, QColor(255, 91, 0, 26))
+        bot_glow.setColorAt(0.0, QColor(255, 255, 255, 18))
         bot_glow.setColorAt(0.5, QColor(0, 242, 254, 12))
         bot_glow.setColorAt(1.0, QColor(0, 0, 0, 0))
         painter.fillPath(path, bot_glow)
 
-        # 3. 1.0px Hairline Graphite & Specular Top-Lit Border
+        # 3. 1.0px Hairline Pure Silver & Specular Top-Lit Border
         rim = QLinearGradient(rect.topLeft(), rect.bottomLeft())
-        rim.setColorAt(0.0, QColor(255, 255, 255, 52))     # Top specular hairline
-        rim.setColorAt(0.18, QColor(255, 255, 255, 22))
-        rim.setColorAt(0.70, QColor(255, 255, 255, 12))
-        rim.setColorAt(1.0, QColor(255, 91, 0, 32))        # Subtle orange floor glint
+        rim.setColorAt(0.0, QColor(255, 255, 255, 75))     # Pure top specular hairline
+        rim.setColorAt(0.18, QColor(255, 255, 255, 28))
+        rim.setColorAt(0.70, QColor(255, 255, 255, 14))
+        rim.setColorAt(1.0, QColor(255, 255, 255, 30))     # Pure silver reflection
         rim_pen = QPen(rim, 1.0)
         painter.strokePath(path, rim_pen)
 
@@ -1155,8 +1160,8 @@ class SpatialCameraSensorBadge(QWidget):
         painter.fillPath(path, QColor(14, 16, 23, 180))
         painter.strokePath(path, QPen(QColor(255, 255, 255, 24), 1.0))
 
-        # Status pulse dot
-        painter.setBrush(QColor(255, 91, 0, 230))
+        # Status pulse dot: monochrome silver
+        painter.setBrush(QColor(240, 245, 255, 220))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawEllipse(QPointF(rect.center().x(), rect.center().y()), 2.5, 2.5)
 
@@ -1379,23 +1384,23 @@ class SpatialSendPill(QPushButton):
         path = QPainterPath()
         path.addRoundedRect(rect, 13.0, 13.0)
 
-        # Smoked Crystal Glass base with Electric Accent glow
+        # Pure Monochrome Smoked Crystal Gradient (zero orange)
         grad = QLinearGradient(rect.topLeft(), rect.bottomRight())
         if self.isDown():
-            grad.setColorAt(0.0, QColor(194, 65, 12, 255))
-            grad.setColorAt(1.0, QColor(140, 45, 10, 255))
+            grad.setColorAt(0.0, QColor(36, 42, 54, 255))
+            grad.setColorAt(1.0, QColor(20, 24, 32, 255))
         elif self.underMouse():
-            grad.setColorAt(0.0, QColor(255, 115, 30, 255))
-            grad.setColorAt(1.0, QColor(255, 91, 0, 255))
+            grad.setColorAt(0.0, QColor(64, 74, 94, 255))
+            grad.setColorAt(1.0, QColor(38, 44, 58, 255))
         else:
-            grad.setColorAt(0.0, QColor(255, 95, 10, 245))
-            grad.setColorAt(1.0, QColor(215, 75, 0, 245))
+            grad.setColorAt(0.0, QColor(46, 54, 70, 245))
+            grad.setColorAt(1.0, QColor(24, 28, 38, 245))
 
         painter.fillPath(path, grad)
 
         # 1px crisp specular top-edge rim
         rim = QLinearGradient(rect.topLeft(), rect.bottomLeft())
-        rim.setColorAt(0.0, QColor(255, 255, 255, 190 if self.underMouse() else 140))
+        rim.setColorAt(0.0, QColor(255, 255, 255, 220 if self.underMouse() else 140))
         rim.setColorAt(0.4, QColor(255, 255, 255, 60))
         rim.setColorAt(1.0, QColor(255, 255, 255, 20))
         painter.strokePath(path, QPen(rim, 1.0))

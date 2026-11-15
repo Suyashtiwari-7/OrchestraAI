@@ -402,8 +402,8 @@ class ChatBubblePopup(QWidget):
             | Qt.WindowType.Tool
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.resize(480, 750)
-        self.setMinimumSize(440, 620)
+        self.resize(440, 360)
+        self.setMinimumSize(360, 220)
         self.setMaximumSize(720, 980)
 
         self.chat_history: list = []
@@ -476,18 +476,18 @@ class ChatBubblePopup(QWidget):
         btn.setFont(spatial_font(9, QFont.Weight.Bold))
         btn.setStyleSheet("""
             QPushButton {
-                background: rgba(255, 255, 255, 0.04);
-                border: 1px solid rgba(255, 255, 255, 0.08);
+                background: rgba(255, 255, 255, 0.05);
+                border: 1px solid rgba(255, 255, 255, 0.12);
                 border-radius: 6px;
-                color: #F4F4F6;
+                color: #E2E8F0;
             }
             QPushButton:hover {
-                background: rgba(255, 91, 0, 0.16);
-                border: 1px solid rgba(255, 91, 0, 0.45);
+                background: rgba(255, 255, 255, 0.14);
+                border: 1px solid rgba(255, 255, 255, 0.28);
                 color: #FFFFFF;
             }
             QPushButton:pressed {
-                background: rgba(255, 91, 0, 0.35);
+                background: rgba(255, 255, 255, 0.22);
             }
         """)
         if slot:
@@ -514,15 +514,16 @@ class ChatBubblePopup(QWidget):
         )
         title_box.addWidget(self.title_label)
 
-        # Rotating chromatic prism status ring
+        # Rotating chromatic prism status ring (60 FPS rainbow dispersion)
         self.status_prism = PrismRingWidget(size=16, is_spinning=True, speed=2.0, parent=self)
         self.status_prism.setToolTip("Prism Core Status: Online")
         title_box.addWidget(self.status_prism, 0, Qt.AlignmentFlag.AlignVCenter)
 
+        # Pure monochrome silver READY pill (Zero orange)
         self.status_pill = QLabel("READY")
         self.status_pill.setFont(spatial_font(8, QFont.Weight.Bold))
         self.status_pill.setStyleSheet(
-            "color: #FF5B00; background: rgba(255, 91, 0, 0.12); border: 1px solid rgba(255, 91, 0, 0.35); border-radius: 4px; padding: 2px 7px;"
+            "color: #F1F5F9; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 4px; padding: 2px 7px;"
         )
         title_box.addWidget(self.status_pill)
         header.addLayout(title_box)
@@ -534,7 +535,7 @@ class ChatBubblePopup(QWidget):
         btn_row.setContentsMargins(0, 0, 0, 0)
         btn_row.setSpacing(8)
 
-        self.hotkey_badge = SpatialKeycapBadge("ALT + SPACE", accent_hex="#FF5B00", parent=self)
+        self.hotkey_badge = SpatialKeycapBadge("ALT + SPACE", accent_hex="#FFFFFF", parent=self)
         self.hotkey_badge.setToolTip("Global Summon Hotkey (Alt+Space)")
         btn_row.addWidget(self.hotkey_badge)
 
@@ -1333,13 +1334,13 @@ class ChatBubblePopup(QWidget):
             else:
                 bubble.fill_color = QColor(13, 15, 22, 240)
                 bubble.border_color = QColor(255, 255, 255, 20)
-                txt_color, time_color = "#F4F4F6", "#FF5B00"
+                txt_color, time_color = "#F4F4F6", "#8E929E"
 
             bl = QVBoxLayout(bubble)
             bl.setContentsMargins(14, 10, 14, 8)
             bl.setSpacing(6)
 
-            # Top header row: DARKI + Model Badge + Time
+            # Top header row: DARKI + Monochrome Silver Model Badge + Time
             b_head = QHBoxLayout()
             b_head.setContentsMargins(0, 0, 0, 0)
             b_head.setSpacing(6)
@@ -1352,7 +1353,7 @@ class ChatBubblePopup(QWidget):
             if model_tag:
                 m_badge = QLabel(model_tag)
                 m_badge.setFont(spatial_font(7.5, QFont.Weight.Bold))
-                m_badge.setStyleSheet("color: #FF5B00; background: rgba(255, 91, 0, 0.12); border: 1px solid rgba(255, 91, 0, 0.28); border-radius: 4px; padding: 1px 5px;")
+                m_badge.setStyleSheet("color: #E2E8F0; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 4px; padding: 1px 6px;")
                 b_head.addWidget(m_badge, 0, Qt.AlignmentFlag.AlignVCenter)
 
             b_head.addStretch(1)
@@ -1428,6 +1429,7 @@ class ChatBubblePopup(QWidget):
             self.quick_tasks_bar.setVisible(False)
 
         if not has_chats:
+            self._adjust_dynamic_height()
             return
 
         pal = self._palette()
@@ -1435,7 +1437,27 @@ class ChatBubblePopup(QWidget):
         bot_pix = self._resolve_avatar_pixmap(24)
         for msg in self.chat_history:
             self.scroll_layout.addLayout(self._build_message_row(msg, max_bubble_w, bot_pix, pal))
+        self._adjust_dynamic_height()
         QTimer.singleShot(25, self._scroll_to_bottom)
+
+    def _adjust_dynamic_height(self):
+        """Fit window height dynamically to current dialogue stream so there is zero empty black gap."""
+        if not self.chat_history:
+            target_h = 320
+        else:
+            base_chrome_h = 135
+            content_h = 0
+            for i in range(self.scroll_layout.count()):
+                item = self.scroll_layout.itemAt(i)
+                if item:
+                    if item.widget():
+                        content_h += item.widget().sizeHint().height() + 10
+                    elif item.layout():
+                        content_h += item.layout().sizeHint().height() + 10
+            target_h = max(260, min(650, base_chrome_h + content_h + 16))
+
+        if abs(self.height() - target_h) > 8:
+            self.resize(self.width(), target_h)
 
     def _scroll_to_bottom(self):
         sb = self.scroll_area.verticalScrollBar()
