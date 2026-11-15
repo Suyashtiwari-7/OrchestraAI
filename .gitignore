@@ -5,54 +5,71 @@
 # Environment & Secrets
 .env
 *.env.local
+.env.*
+!.env.example
 
-# Python
+# Python Caches & Artifacts
 __pycache__/
 *.py[cod]
 *$py.class
 *.so
 *.egg-info/
-# Binaries & Archives (Distributed via GitHub Releases instead)
+*.egg
+.Python
+eggs/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+
+# Build & Release Artifacts
+dist/
+build/
+*.spec
 *.zip
 *.tar.gz
 *.exe
-dist/
-build/
-eggs/
-*.egg
-.Python
+*.msi
 
-# Virtual Environment
+# Virtual Environments & Node Dependencies
 venv/
-env/
 .venv/
+env/
+ENV/
+node_modules/
 
-# IDE
+# IDE & OS Files
 .vscode/
 .idea/
 *.swp
 *.swo
 *~
-
-# OS
 Thumbs.db
 .DS_Store
 desktop.ini
 
-# Output (generated files)
+# Runtime Output, Logs & Local Databases
 output/code/*
 output/images/*
 !output/code/.gitkeep
 !output/images/.gitkeep
 *.db
+*.sqlite
+*.sqlite3
+*.log
 output/*.db
 output/*.json
 output/*.log
+logs/
 
-# Tests
+# Test & Coverage Caches
 .pytest_cache/
 htmlcov/
 .coverage
+.coverage.*
 
-# Scratch scripts
+# Scratch & Temp Files
 scratch/
+tmp/
+*.tmp
+*.bak

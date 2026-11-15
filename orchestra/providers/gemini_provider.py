@@ -1,38 +1,21 @@
-"""
-OrchestraAI — Google Gemini Provider
-======================================
-Adapter for Google's Gemini API via the official google-genai SDK.
-Handles both text generation (Gemini 2.5 Pro / 2.0 Flash) and
-image generation (Imagen 3).
-"""
+"""OrchestraAI — Google Gemini & Imagen Provider Adapter."""
 
 import io
-import time
-from typing import Optional
+from typing import Any, Iterator, Optional
 
 from google import genai
 from google.genai import types as genai_types
 
-from .base import (
-    BaseProvider,
-    GenerationResult,
-    ImageResult,
-    ProviderError,
-    RateLimitError,
-    AuthenticationError,
-)
+from .base import AuthenticationError, BaseProvider, GenerationResult, ImageResult, ProviderError, RateLimitError
+
+_AUTH_TOKENS = ("401", "403", "api_key_invalid", "api key not valid", "unauthenticated", "permission_denied")
+_TRANSIENT_TOKENS = ("429", "resource_exhausted", "503", "unavailable", "high demand", "overloaded")
 
 
 class GeminiProvider(BaseProvider):
     """Provider adapter for Google Gemini API."""
 
     def __init__(self, api_key: str):
-        """
-        Initialize the Gemini provider.
-
-        Args:
-            api_key: Google AI Studio API key.
-        """
         if not api_key:
             raise AuthenticationError("Gemini")
         self._api_key = api_key
@@ -41,6 +24,75 @@ class GeminiProvider(BaseProvider):
     @property
     def name(self) -> str:
         return "Gemini"
+
+    @staticmethod
+    def _build_contents(prompt: str, history: Optional[list[dict]], image_data: Optional[bytes]) -> list:
+        contents = [
+            genai_types.Content(
+                role="user" if turn["role"] == "user" else "model",
+                parts=[genai_types.Part(text=turn["content"])],
+            )
+            for turn in (history or ())
+        ]
+        parts = [genai_types.Part.from_bytes(data=image_data, mime_type="image/png")] if image_data else []
+        parts.append(genai_types.Part.from_text(text=prompt))
+        contents.append(genai_types.Content(role="user", parts=parts))
+        return contents
+
+    @staticmethod
+    def _raise_gemini_error(exc: Exception, image_mode: bool = False) -> None:
+        if isinstance(exc, (ProviderError, RateLimitError, AuthenticationError)):
+            raise exc
+        err_str = str(exc).lower()
+        if any(tok in err_str for tok in _TRANSIENT_TOKENS):
+            raise RateLimitError("Gemini")
+        if not image_mode and any(tok in err_str for tok in _AUTH_TOKENS):
+            raise AuthenticationError("Gemini", f"Gemini authentication error: {exc}")
+        prefix = "Image generation error" if image_mode else "API error"
+        raise ProviderError("Gemini", f"{prefix}: {exc}")
+
+    @staticmethod
+    def _build_gen_config(
+        max_tokens: int,
+        temperature: float,
+        system_prompt: Optional[str],
+        tools: Optional[list[dict]],
+    ) -> genai_types.GenerateContentConfig:
+        gen_config = genai_types.GenerateContentConfig(max_output_tokens=max_tokens, temperature=temperature)
+        if system_prompt:
+            gen_config.system_instruction = system_prompt
+        if tools:
+            decls = []
+            for t in tools:
+                fn = t.get("function") if isinstance(t, dict) else None
+                if isinstance(fn, dict) and fn.get("name"):
+                    decls.append(
+                        genai_types.FunctionDeclaration(
+                            name=fn["name"],
+                            description=fn.get("description", ""),
+                            parameters_json_schema=fn.get("parameters"),
+                        )
+                    )
+            if decls:
+                gen_config.tools = [genai_types.Tool(function_declarations=decls)]
+        return gen_config
+
+    @staticmethod
+    def _extract_parts(parts: Any) -> tuple[str, list[dict[str, Any]]]:
+        texts: list[str] = []
+        tool_calls: list[dict[str, Any]] = []
+        for idx, part in enumerate(parts or ()):
+            if txt := getattr(part, "text", None):
+                texts.append(txt)
+            if (fc := getattr(part, "function_call", None)) is not None:
+                fc_name = getattr(fc, "name", None)
+                if isinstance(fc_name, str) and fc_name:
+                    tool_calls.append({
+                        "id": getattr(fc, "id", None) or f"gm_{idx}",
+                        "name": fc_name,
+                        "arguments": getattr(fc, "args", {}) or {},
+                    })
+        return "".join(texts), tool_calls
 
     def generate_text(
         self,
@@ -51,156 +103,93 @@ class GeminiProvider(BaseProvider):
         max_tokens: int = 4096,
         temperature: float = 0.7,
         image_data: Optional[bytes] = None,
+        tools: Optional[list[dict]] = None,
     ) -> GenerationResult:
-        """
-        Generate text using a Gemini model.
-
-        Uses the google-genai SDK's generate_content method with
-        proper configuration for system instructions and generation params.
-        """
+        """Generate text using a Gemini model via the google-genai SDK."""
         start = self._measure_latency()
-
         try:
-            # Build the contents list from history + current prompt
-            contents = []
-            if history:
-                for turn in history:
-                    role = "user" if turn["role"] == "user" else "model"
-                    contents.append(
-                        genai_types.Content(
-                            role=role,
-                            parts=[genai_types.Part(text=turn["content"])],
-                        )
-                    )
-            # Add the current user prompt
-            parts = []
-            if image_data:
-                parts.append(
-                    genai_types.Part.from_bytes(
-                        data=image_data,
-                        mime_type="image/png"
-                    )
-                )
-            parts.append(genai_types.Part.from_text(text=prompt))
-            
-            contents.append(
-                genai_types.Content(
-                    role="user",
-                    parts=parts,
-                )
-            )
-
-            # Build generation config
-            gen_config = genai_types.GenerateContentConfig(
-                max_output_tokens=max_tokens,
-                temperature=temperature,
-            )
-
-            # Add system instruction if provided
-            if system_prompt:
-                gen_config.system_instruction = system_prompt
-
-            # Make the API call
-            response = self._client.models.generate_content(
-                model=model_id,
-                contents=contents,
-                config=gen_config,
-            )
-
-            # Extract response text
-            response_text = ""
-            if response.candidates and response.candidates[0].content:
-                for part in response.candidates[0].content.parts:
-                    if part.text:
-                        response_text += part.text
-
-            if not response_text:
+            gen_config = self._build_gen_config(max_tokens, temperature, system_prompt, tools)
+            contents = self._build_contents(prompt, history, image_data)
+            response = self._client.models.generate_content(model=model_id, contents=contents, config=gen_config)
+            cands = response.candidates or []
+            parts = cands[0].content.parts if (cands and cands[0].content and cands[0].content.parts) else ()
+            response_text, native_tools = self._extract_parts(parts)
+            if not response_text and not native_tools:
                 raise ProviderError("Gemini", "Empty response from model.")
 
-            # Extract usage metadata
-            input_tokens = 0
-            output_tokens = 0
-            if response.usage_metadata:
-                input_tokens = response.usage_metadata.prompt_token_count or 0
-                output_tokens = response.usage_metadata.candidates_token_count or 0
-
-            latency = self._calc_latency(start)
-
+            usage = response.usage_metadata
             return GenerationResult(
                 content=response_text,
                 model_used=model_id,
                 provider="gemini",
-                latency_ms=latency,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                finish_reason=str(
-                    response.candidates[0].finish_reason
-                ) if response.candidates else "unknown",
+                latency_ms=self._calc_latency(start),
+                input_tokens=(usage.prompt_token_count or 0) if usage else 0,
+                output_tokens=(usage.candidates_token_count or 0) if usage else 0,
+                finish_reason=str(cands[0].finish_reason) if cands else "unknown",
+                metadata={"tool_calls": native_tools} if native_tools else {},
             )
-
         except Exception as e:
-            error_str = str(e).lower()
-            if "429" in error_str or "resource_exhausted" in error_str:
-                raise RateLimitError("Gemini")
-            elif (
-                "401" in error_str
-                or "403" in error_str
-                or "api_key_invalid" in error_str
-                or "api key not valid" in error_str
-                or "unauthenticated" in error_str
-                or "permission_denied" in error_str
-            ):
-                raise AuthenticationError("Gemini", f"Gemini authentication error: {e}")
-            elif isinstance(e, (ProviderError, RateLimitError, AuthenticationError)):
-                raise
-            else:
-                raise ProviderError("Gemini", f"API error: {e}")
+            self._raise_gemini_error(e, image_mode=False)
+
+    def stream_text(
+        self,
+        prompt: str,
+        model_id: str,
+        system_prompt: Optional[str] = None,
+        history: Optional[list[dict]] = None,
+        max_tokens: int = 4096,
+        temperature: float = 0.7,
+        image_data: Optional[bytes] = None,
+        tools: Optional[list[dict]] = None,
+    ) -> Iterator[dict[str, Any]]:
+        """Stream text and function_call deltas using Gemini generate_content_stream."""
+        start = self._measure_latency()
+        try:
+            gen_config = self._build_gen_config(max_tokens, temperature, system_prompt, tools)
+            contents = self._build_contents(prompt, history, image_data)
+            emitted_any = False
+            finish_reason = "stop"
+            for chunk in self._client.models.generate_content_stream(model=model_id, contents=contents, config=gen_config):
+                cands = getattr(chunk, "candidates", None) or []
+                if not cands:
+                    continue
+                if getattr(cands[0], "finish_reason", None):
+                    finish_reason = str(cands[0].finish_reason)
+                parts = cands[0].content.parts if (cands[0].content and cands[0].content.parts) else ()
+                chunk_text, chunk_tools = self._extract_parts(parts)
+                if chunk_text:
+                    emitted_any = True
+                    yield {"type": "text", "text": chunk_text}
+                for tc in chunk_tools:
+                    emitted_any = True
+                    yield {"type": "tool_call", **tc}
+            if not emitted_any:
+                raise ProviderError("Gemini", "Empty response from model.")
+            yield {"type": "meta", "finish_reason": finish_reason, "latency_ms": self._calc_latency(start)}
+        except Exception as e:
+            self._raise_gemini_error(e, image_mode=False)
 
     def generate_image(self, prompt: str, model_id: str) -> ImageResult:
-        """
-        Generate an image using Google Imagen 3.
-
-        Uses the dedicated generate_images endpoint for high-quality
-        text-to-image generation.
-        """
+        """Generate an image using Google Imagen 3."""
         try:
             response = self._client.models.generate_images(
                 model=model_id,
                 prompt=prompt,
-                config=genai_types.GenerateImagesConfig(
-                    number_of_images=1,
-                    output_mime_type="image/png",
-                ),
+                config=genai_types.GenerateImagesConfig(number_of_images=1, output_mime_type="image/png"),
             )
-
             if not response.generated_images:
                 raise ProviderError("Gemini", "No image was generated. The prompt may have been blocked by safety filters.")
 
-            # Get the raw image bytes
             image = response.generated_images[0].image
-            image_bytes = image._image_bytes if hasattr(image, '_image_bytes') else None
-
-            # Fallback: try to save to buffer and read
+            image_bytes = getattr(image, "_image_bytes", None)
             if not image_bytes:
                 buffer = io.BytesIO()
                 image.save(buffer, format="PNG")
                 image_bytes = buffer.getvalue()
 
-            return ImageResult(
-                image_data=image_bytes,
-                mime_type="image/png",
-                model_used=model_id,
-                provider="gemini",
-                prompt=prompt,
-            )
-
+            return ImageResult(image_data=image_bytes, mime_type="image/png", model_used=model_id, provider="gemini", prompt=prompt)
         except Exception as e:
-            if isinstance(e, (ProviderError, RateLimitError)):
-                raise
-            error_str = str(e).lower()
-            if "429" in error_str or "resource_exhausted" in error_str:
-                raise RateLimitError("Gemini")
-            raise ProviderError("Gemini", f"Image generation error: {e}")
+            self._raise_gemini_error(e, image_mode=True)
 
     def health_check(self) -> bool:
         """Test Gemini API connectivity with a minimal request."""
@@ -210,10 +199,7 @@ class GeminiProvider(BaseProvider):
             response = self._client.models.generate_content(
                 model=health_model,
                 contents="Say 'OK' and nothing else.",
-                config=genai_types.GenerateContentConfig(
-                    max_output_tokens=10,
-                    temperature=0.0,
-                ),
+                config=genai_types.GenerateContentConfig(max_output_tokens=10, temperature=0.0),
             )
             return bool(response.candidates)
         except Exception:

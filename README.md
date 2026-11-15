@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="logo.png" width="120" height="120" alt="DARKI Logo" style="border-radius: 24px;" />
+  <img src="orchestra/static/logo.png" width="120" height="120" alt="DARKI Logo" style="border-radius: 24px;" />
 </p>
 
 # DARKI / OrchestraAI 🤖🪄
@@ -59,8 +59,10 @@ You have 3 easy ways to launch:
 ## ⌨️ Activation & Hotkeys
 
 * 🎙️ **Voice Wake-Up:** Say *"Hey DARKI"* or *"DARKI"* out loud for hands-free control.
-* ⌨️ **Global Hotkey:** Press **`Alt + Space`** (or **`Ctrl + 0`** / **`Ctrl + Num 0`** on Numpad) anywhere on your PC to instantly summon the floating chat box.
-* 🖱️ **Desktop Mascot:** Click the 3D floating robot in the bottom-right corner of your screen.
+* 🗣️ **Hold Push-to-Talk (`Alt + S`):** Hold `Alt + S` from any window, speak your request, and release to get both spoken & on-screen answers.
+* 🤖 **Summon Companion (`Alt + R`):** Press `Alt + R` anywhere to show or hide the floating companion on your current screen.
+* 💬 **Full Chat (`Alt + C`):** Press `Alt + C` to open the full dashboard window (or bring it to the front if already open).
+* 🖱️ **Desktop Mascot:** Click the floating companion to open quick chat & settings.
 * 🛑 **Emergency Kill-Switch:** Click the **`🛑`** button in the chat popup or call `/api/task/cancel` to instantly abort active automation steps.
 * 🖱️ **Human Mouse Override:** Moving your mouse automatically pauses DARKI's clicks and yields control to you, resuming after 4.5s of idle.
 
@@ -68,7 +70,7 @@ You have 3 easy ways to launch:
 
 ## 🏗️ Architectural Overview
 
-See [HANDOVER.md](HANDOVER.md) for full architectural blueprints, security hardening details, and developer handover documentation.
+`orchestra/` separates cognitive routing (`classifier.py`, `router.py`, `providers/`), modular PyQt6 desktop companions (`ui/`), FastAPI + web UI (`server.py`, `static/`), security (`security/`), voice (`voice/`), memory (`memory/`), and OS automation tools (`tools/`).
 
 ```
                                       🤖 DARKI
@@ -76,8 +78,8 @@ See [HANDOVER.md](HANDOVER.md) for full architectural blueprints, security harde
  ┌───────────────────────┬───────────────┴───────────────┬───────────────────────┐
  ▼                       ▼                               ▼                       ▼
 🧠 Multi-Model Router    🛡️ EDR Security Engine          🎙️ Voice Pipeline       🗄️ Storage & Memory
- ├─ NVIDIA NIM (70B/R1)   ├─ ARP Anti-Poisoning / MITM    ├─ Faster-Whisper (STT) ├─ SQLite WAL DB
- ├─ Groq (Llama 3.3)      ├─ BadUSB Keystroke Defense     ├─ Kokoro-82M ONNX(TTS) ├─ Connected Graph Memory
+ ├─ Groq / NVIDIA NIM     ├─ ARP Anti-Poisoning / MITM    ├─ Faster-Whisper (STT) ├─ SQLite WAL DB
+ ├─ Gemini & OpenRouter   ├─ BadUSB Keystroke Defense     ├─ Kokoro-82M ONNX(TTS) ├─ Semantic Vector Search
  └─ Local Ollama (Backup) └─ Intruder Remote Session Kill └─ Silero VAD Wake Word └─ Windows DPAPI Vault
 ```
 
@@ -89,5 +91,4 @@ Run the full automated test suite anytime to verify all modules:
 ```powershell
 venv\Scripts\python.exe -m pytest tests/ --ignore=tests/e2e -v
 ```
-*(All 94 unit tests pass cleanly).*
 

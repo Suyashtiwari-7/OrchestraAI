@@ -1,20 +1,16 @@
 """
 OrchestraAI — Live Voice Session Manager
 ==========================================
-Orchestrates the full-duplex voice loop:
-    1. VAD detects user speaking → Faster-Whisper transcribes
-    2. Transcribed text → sent to LLM router
-    3. LLM response → streamed sentence-by-sentence to TTS → audio plays
-
-Supports interruption: if user speaks while DARKI is talking,
-audio playback stops instantly and DARKI listens to the new input.
+Orchestrates the voice loop (STT -> LLM -> TTS) with wake-word gating,
+push-to-talk capture, multi-turn continuation, and speech interruption.
 """
 
+import re
 import time
 import logging
 import threading
-from typing import Callable, Optional
 from enum import Enum
+from typing import Callable, Optional
 
 from .stt_engine import STTEngine
 from .tts_engine import TTSEngine
@@ -31,21 +27,15 @@ class VoiceState(Enum):
 
 
 class LiveVoiceSession:
-    """
-    Manages real-time bidirectional voice conversation with DARKI.
+    """Manages real-time bidirectional voice conversation with DARKI."""
 
-    Architecture:
-        Microphone → STT (Faster-Whisper) → LLM Router → TTS (Kokoro-82M) → Speaker
-
-    The session handles:
-    - Strict wake word gating ("Hey DARKI" / "DARKI" like Google Assistant)
-    - Multi-turn conversation continuation window
-    - Dynamic ambient noise calibration
-    - Interruption handling (user speaks → DARKI stops talking → listens)
-    - State management (idle / listening / thinking / speaking)
-    """
-
-    CONTINUED_CONVERSATION_WINDOW = 8.0  # seconds
+    CONTINUED_CONVERSATION_WINDOW = 8.0
+    WAKE_PHRASES = [
+        "hey darki", "hey darky", "hey darkee", "hey darkey",
+        "darki", "darky", "darkee", "darkey",
+        "yo darki", "yo darky", "ok darki", "ok darky",
+        "hey jarvis", "jarvis", "hey aiko", "aiko",
+    ]
 
     def __init__(
         self,
@@ -54,48 +44,102 @@ class LiveVoiceSession:
         stt_model_size: str = "base",
         tts_voice: str = "af_heart",
         edge_voice: str = "en-US-GuyNeural",
+        on_error: Optional[Callable[[str], None]] = None,
+        on_ptt_empty: Optional[Callable[[], None]] = None,
+        on_transcribing: Optional[Callable[[bool], None]] = None,
     ):
-        """
-        Args:
-            on_command: Callback that takes user speech text and returns DARKI's
-                        text response. This is the LLM processing function.
-            on_state_change: Called when voice state changes (for UI updates).
-            stt_model_size: Faster-Whisper model size.
-            tts_voice: Kokoro-82M voice name.
-            edge_voice: Edge-TTS fallback voice name.
-        """
         self.on_command = on_command
         self.on_state_change = on_state_change
+        self.on_error = on_error
+        self.on_ptt_empty = on_ptt_empty
+        self.on_transcribing = on_transcribing
         self._state = VoiceState.IDLE
         self._lock = threading.Lock()
         self._last_wake_time: float = 0.0
         self._hotkey_timer: Optional[threading.Timer] = None
         self._post_speak_timer: Optional[threading.Timer] = None
+        self._ptt_watchdog_timer: Optional[threading.Timer] = None
+        self._active_character_name: str = "DARKI"
+        self._custom_wake_phrases: list[str] = list(self.WAKE_PHRASES)
+        self._ptt_active: bool = False
+        self._ptt_pending_transcript: bool = False
 
-        def _on_speaking_finished():
-            self._last_wake_time = time.time()
-            self._set_state(VoiceState.LISTENING)
-            if self._post_speak_timer:
-                self._post_speak_timer.cancel()
-            def _post_timeout():
-                if self._state == VoiceState.LISTENING and (time.time() - self._last_wake_time) >= self.CONTINUED_CONVERSATION_WINDOW:
-                    logger.info("[Voice] Multi-turn conversation window elapsed. Returning to IDLE.")
-                    self.stop()
-            self._post_speak_timer = threading.Timer(self.CONTINUED_CONVERSATION_WINDOW, _post_timeout)
-            self._post_speak_timer.daemon = True
-            self._post_speak_timer.start()
-
-        # Initialize engines
         self.stt = STTEngine(
             model_size=stt_model_size,
             on_transcript=self._handle_transcript,
+            on_error=self._on_stt_error,
         )
         self.tts = TTSEngine(
             voice_name=tts_voice,
             edge_voice=edge_voice,
             on_speaking_start=lambda: self._set_state(VoiceState.SPEAKING),
-            on_speaking_end=_on_speaking_finished,
+            on_speaking_end=self._on_speaking_finished,
         )
+
+    def _on_speaking_finished(self):
+        if getattr(self.stt, "_running", False):
+            self._last_wake_time = time.time()
+            self._set_state(VoiceState.LISTENING)
+            self._start_timer("_post_speak_timer", self.CONTINUED_CONVERSATION_WINDOW, self._on_post_speak_timeout)
+        else:
+            self._set_state(VoiceState.IDLE)
+
+    def _on_stt_error(self, message: str):
+        """Reset voice state cleanly and forward audio hardware errors when mic capture fails."""
+        logger.warning(f"[Voice] STT error: {message}")
+        self._ptt_active = False
+        self._ptt_pending_transcript = False
+        self._emit_transcribing(False)
+        self._cancel_timers()
+        self._set_state(VoiceState.IDLE)
+        if self.on_error:
+            try:
+                self.on_error(message)
+            except Exception:
+                pass
+
+    def _cancel_timers(self, *names: str):
+        for name in names or ("_hotkey_timer", "_post_speak_timer", "_ptt_watchdog_timer"):
+            timer = getattr(self, name, None)
+            if timer:
+                timer.cancel()
+                setattr(self, name, None)
+
+    def _start_timer(self, name: str, delay: float, fn: Callable[[], None]):
+        self._cancel_timers(name)
+        timer = threading.Timer(delay, fn)
+        timer.daemon = True
+        setattr(self, name, timer)
+        timer.start()
+
+    def _on_post_speak_timeout(self):
+        if self._state != VoiceState.LISTENING or self._ptt_active:
+            return
+        elapsed = time.time() - self._last_wake_time
+        if elapsed >= self.CONTINUED_CONVERSATION_WINDOW:
+            logger.info("[Voice] Multi-turn conversation window elapsed. Returning to IDLE.")
+            self.stop()
+        else:
+            remaining = max(0.25, self.CONTINUED_CONVERSATION_WINDOW - elapsed)
+            self._start_timer("_post_speak_timer", remaining, self._on_post_speak_timeout)
+
+    def update_character(
+        self,
+        name: Optional[str] = None,
+        wake_phrases: Optional[list[str]] = None,
+        kokoro_voice: Optional[str] = None,
+        edge_voice: Optional[str] = None,
+    ):
+        """Hot-swap character voice and wake phrases without restarting voice session."""
+        if name:
+            self._active_character_name = name
+        merged = list(self.WAKE_PHRASES)
+        for p in (wake_phrases or []):
+            clean = str(p).lower().strip()
+            if clean and clean not in merged:
+                merged.insert(0, clean)
+        self._custom_wake_phrases = merged
+        self.tts.set_voice(voice_name=kokoro_voice, edge_voice=edge_voice)
 
     @property
     def state(self) -> VoiceState:
@@ -106,31 +150,81 @@ class LiveVoiceSession:
         return self._state != VoiceState.IDLE
 
     def trigger_hotkey_listen(self, timeout: float = 8.0):
-        """
-        Triggered on hotkey (Alt+Space) or widget click.
-        Wakes up STT, transitions state to LISTENING, and auto-sleeps after timeout
-        if no speech is captured. Saves 0% background CPU and eliminates false wakeups.
-        """
+        """Activate listening on hotkey/click and auto-sleep after timeout of silence."""
         logger.info("[Voice] Hotkey / click voice trigger activated.")
         self._last_wake_time = time.time()
         if self._state != VoiceState.LISTENING:
             self.start()
 
-        if self._hotkey_timer:
-            self._hotkey_timer.cancel()
-
         def _timeout_check():
-            now = time.time()
-            if self._state == VoiceState.LISTENING and (now - self._last_wake_time) >= timeout:
+            if self._state != VoiceState.LISTENING or self._ptt_active:
+                return
+            elapsed = time.time() - self._last_wake_time
+            if elapsed >= timeout:
                 logger.info("[Voice] Hotkey listening window timed out with silence. Returning to IDLE.")
                 self.stop()
+            else:
+                remaining = max(0.25, timeout - elapsed)
+                self._start_timer("_hotkey_timer", remaining, _timeout_check)
 
-        self._hotkey_timer = threading.Timer(timeout, _timeout_check)
-        self._hotkey_timer.daemon = True
-        self._hotkey_timer.start()
+        self._start_timer("_hotkey_timer", timeout, _timeout_check)
+
+    def start_push_to_talk(self):
+        """Begin Push-to-Talk capture immediately without wake word gating."""
+        logger.info("[Voice] Push-to-Talk pressed — starting instant audio capture.")
+        self._cancel_timers()
+        self.tts.interrupt()
+        self._ptt_active = True
+        self._ptt_pending_transcript = True
+        self._last_wake_time = time.time()
+        self._set_state(VoiceState.LISTENING)
+        self.stt.start(ptt_mode=True)
+
+    def _emit_transcribing(self, active: bool) -> None:
+        if self.on_transcribing:
+            try:
+                self.on_transcribing(bool(active))
+            except Exception:
+                pass
+
+    def stop_push_to_talk(self):
+        """Release Push-to-Talk, flush buffered audio, and start watchdog."""
+        if not self._ptt_active:
+            return
+        logger.info("[Voice] Push-to-Talk released — flushing & transcribing.")
+        self._ptt_active = False
+        self._emit_transcribing(True)
+
+        def _watchdog():
+            if self._ptt_pending_transcript and not self._ptt_active:
+                self._ptt_pending_transcript = False
+                self._emit_transcribing(False)
+                if self._state == VoiceState.LISTENING:
+                    self._set_state(VoiceState.IDLE)
+                if self.on_ptt_empty:
+                    try:
+                        self.on_ptt_empty()
+                    except Exception:
+                        pass
+
+        self._start_timer("_ptt_watchdog_timer", 12.0, _watchdog)
+        self.stt.stop_ptt(on_empty=self._on_ptt_empty)
+
+    def _on_ptt_empty(self):
+        """Reset to IDLE when Push-to-Talk released with silence or ultra-short tap."""
+        self._ptt_pending_transcript = False
+        self._cancel_timers("_ptt_watchdog_timer")
+        self._emit_transcribing(False)
+        if self._state == VoiceState.LISTENING:
+            self._set_state(VoiceState.IDLE)
+        if self.on_ptt_empty:
+            try:
+                self.on_ptt_empty()
+            except Exception:
+                pass
 
     def start(self):
-        """Start the live voice session — begin listening."""
+        """Start the live voice session."""
         logger.info("[*] Starting live voice session...")
         self._set_state(VoiceState.LISTENING)
         self.stt.start()
@@ -138,18 +232,14 @@ class LiveVoiceSession:
     def stop(self):
         """Stop the live voice session."""
         logger.info("[*] Stopping live voice session...")
-        if self._hotkey_timer:
-            self._hotkey_timer.cancel()
-            self._hotkey_timer = None
-        if self._post_speak_timer:
-            self._post_speak_timer.cancel()
-            self._post_speak_timer = None
+        self._ptt_active = False
+        self._ptt_pending_transcript = False
+        self._cancel_timers()
         self.stt.stop()
         self.tts.interrupt()
         self._set_state(VoiceState.IDLE)
 
     def _set_state(self, new_state: VoiceState):
-        """Update state and notify UI."""
         with self._lock:
             old_state = self._state
             self._state = new_state
@@ -162,102 +252,81 @@ class LiveVoiceSession:
                 except Exception as e:
                     logger.error(f"[!] State change callback error: {e}")
 
-    # Supported wake word variations
-    WAKE_PHRASES = [
-        "hey darki", "hey darky", "hey darkee", "hey darkey",
-        "darki", "darky", "darkee", "darkey",
-        "yo darki", "yo darky", "ok darki", "ok darky",
-        "jarvis"
-    ]
-
     def _extract_wake_command(self, text: str) -> tuple[bool, str]:
-        """
-        Check if speech contains a wake word.
-        Returns (is_wake, command_text).
-        """
+        """Check if speech contains a whole-word wake phrase and return (is_wake, command_text)."""
         lower = text.lower().strip()
+        phrases = getattr(self, "_custom_wake_phrases", None) or self.WAKE_PHRASES
 
-        # Check exact wake words
-        for phrase in self.WAKE_PHRASES:
-            if lower == phrase or lower == f"{phrase}.":
-                return True, ""  # Just wake word, no extra command
-
+        for phrase in phrases:
+            if lower in (phrase, f"{phrase}."):
+                return True, ""
             if lower.startswith(f"{phrase} ") or lower.startswith(f"{phrase},"):
-                cmd = text[len(phrase):].strip(" ,.:!?")
-                return True, cmd
-
-            # Also detect if wake word is mentioned inside sentence
-            if phrase in lower:
-                idx = lower.find(phrase)
-                cmd = text[idx + len(phrase):].strip(" ,.:!?")
-                return True, cmd
-
+                return True, text[len(phrase):].strip(" ,.:!?")
+            match = re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", lower)
+            if match:
+                return True, text[match.end():].strip(" ,.:!?")
         return False, text
 
+    def _dispatch_command_async(self, command: str, was_wake_word: bool):
+        threading.Thread(target=self._process_command, args=(command, was_wake_word), daemon=True).start()
+
+    def _idle_or_listening_state(self) -> VoiceState:
+        return VoiceState.LISTENING if getattr(self.stt, "_running", False) else VoiceState.IDLE
+
     def _handle_transcript(self, text: str):
-        """
-        Called by STT when a speech segment is transcribed.
-        Interrupts any ongoing TTS and strictly gates activation on wake word,
-        with an 8-second multi-turn conversation window following prior responses.
-        """
+        """Gate incoming transcripts by Push-to-Talk, wake phrase, or active multi-turn window."""
         if not text or len(text.strip()) < 2:
             return
-
         logger.info(f"[Voice] Transcribed: '{text}'")
-
-        # If DARKI is currently speaking, interrupt it
         if self.tts.is_speaking:
-            logger.info("[Voice] Interrupting DARKI's speech — user started talking.")
+            logger.info("[Voice] Interrupting speech — user started talking.")
             self.tts.interrupt()
+
+        if getattr(self, "_ptt_pending_transcript", False):
+            self._ptt_pending_transcript = False
+            self._cancel_timers("_ptt_watchdog_timer")
+            self._emit_transcribing(False)
+            logger.info(f"[Voice] Push-to-Talk direct command: '{text}'")
+            self._last_wake_time = time.time()
+            self._dispatch_command_async(text, False)
+            return
 
         is_wake, command = self._extract_wake_command(text)
         now = time.time()
         in_active_window = (now - self._last_wake_time) <= self.CONTINUED_CONVERSATION_WINDOW
 
-        # 1. Wake word detected ("DARKI" / "Hey DARKI")
         if is_wake:
             logger.info(f"[Voice] WAKE WORD DETECTED! Command: '{command}'")
             self._last_wake_time = now
-            thread = threading.Thread(
-                target=self._process_command,
-                args=(command, True),
-                daemon=True,
-            )
-            thread.start()
-        # 2. Multi-turn continuation (user responding to DARKI within 8s)
+            self._dispatch_command_async(command, True)
         elif in_active_window and len(text.split()) >= 1:
             logger.info(f"[Voice] Multi-turn follow-up detected: '{text}'")
             self._last_wake_time = now
-            thread = threading.Thread(
-                target=self._process_command,
-                args=(text, False),
-                daemon=True,
-            )
-            thread.start()
-        # 3. Ambient conversation without wake word -> completely ignored
+            self._dispatch_command_async(text, False)
         else:
-            logger.debug(f"[Voice] Ignored ambient audio (Wake word 'DARKI' required): '{text}'")
+            logger.debug(f"[Voice] Ignored ambient audio (Wake word required): '{text}'")
 
     def _process_command(self, command: str, was_wake_word: bool = False):
         """Process a transcribed command through the LLM and speak the response."""
         self._set_state(VoiceState.THINKING)
-
         try:
-            # If user only said "Hey DARKI" without a command, acknowledge warmly
             if was_wake_word and not command:
-                greeting = "Yes Suyash? I'm listening!"
+                try:
+                    from ..config import settings
+                    u_name = getattr(settings, "user_name", None) or "Suyash"
+                except Exception:
+                    u_name = "Suyash"
+                c_name = getattr(self, "_active_character_name", "DARKI") or "DARKI"
+                greeting = f"At your service, {u_name}." if "jarvis" in c_name.lower() else f"Yes {u_name}? {c_name} is listening!"
                 self.tts.speak_text(greeting)
                 self._set_state(VoiceState.LISTENING)
                 return
 
-            # Send actual command to LLM
             response_text = self.on_command(command)
-
             if response_text:
                 self.tts.speak_text(response_text)
             else:
-                self._set_state(VoiceState.LISTENING)
-
+                self._set_state(self._idle_or_listening_state())
         except Exception as e:
             logger.error(f"[!] Voice command processing error: {e}")
-            self._set_state(VoiceState.LISTENING)
+            self._set_state(self._idle_or_listening_state())

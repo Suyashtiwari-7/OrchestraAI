@@ -1,20 +1,32 @@
 """
 OrchestraAI — Network Guard (EDR Network Defense)
 ==================================================
-Real-time protection against:
-- ARP Cache Poisoning & Man-In-The-Middle (MITM) attacks
-- Rogue WiFi Access Points & Evil Twin BSSID spoofing
-- Untrusted Public Network exposures
-- Emergency Network Isolation (Kill-Switch)
+Real-time protection against ARP spoofing, rogue WiFi BSSIDs, and emergency isolation.
 """
 
 import os
 import re
 import logging
 import subprocess
-from typing import Dict, Any, List, Optional, Set, Tuple
+from typing import Dict, Any, List, Optional, Set
 
 logger = logging.getLogger("orchestra.security.network")
+
+_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+_ARP_ROW_RE = re.compile(
+    r"(\d{1,3}(?:\.\d{1,3}){3})\s+((?:[0-9a-fA-F]{2}[-:]){5}[0-9a-fA-F]{2})\s+(\w+)"
+)
+
+
+def run_hidden_cmd(cmd: List[str], timeout: int = 5, text: bool = True) -> subprocess.CompletedProcess:
+    """Execute a local OS command without flashing a console window on Windows."""
+    return subprocess.run(
+        cmd,
+        capture_output=True,
+        text=text,
+        timeout=timeout,
+        creationflags=_CREATE_NO_WINDOW,
+    )
 
 
 class NetworkGuard:
@@ -32,37 +44,25 @@ class NetworkGuard:
         logger.info(f"[Security] Trusted BSSID added: {clean}")
 
     def get_current_wifi(self) -> Dict[str, Any]:
-        """
-        Query current connected WiFi SSID and hardware BSSID using netsh.
-        Returns dict with ssid, bssid, signal, state.
-        """
+        """Query current connected WiFi SSID and hardware BSSID using netsh."""
         try:
-            res = subprocess.run(
-                ["netsh", "wlan", "show", "interfaces"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-            )
+            res = run_hidden_cmd(["netsh", "wlan", "show", "interfaces"])
             if res.returncode != 0:
                 return {"connected": False, "ssid": None, "bssid": None}
 
-            output = res.stdout
-            ssid_match = re.search(r"^\s*SSID\s*:\s*(.+)$", output, re.MULTILINE)
-            bssid_match = re.search(r"^\s*BSSID\s*:\s*([0-9a-fA-F:-]+)", output, re.MULTILINE)
-            state_match = re.search(r"^\s*State\s*:\s*(\w+)", output, re.MULTILINE)
+            out = res.stdout
+            ssid_m = re.search(r"^\s*SSID\s*:\s*(.+)$", out, re.MULTILINE)
+            bssid_m = re.search(r"^\s*BSSID\s*:\s*([0-9a-fA-F:-]+)", out, re.MULTILINE)
+            state_m = re.search(r"^\s*State\s*:\s*(\w+)", out, re.MULTILINE)
 
-            ssid = ssid_match.group(1).strip() if ssid_match else None
-            bssid = bssid_match.group(1).strip().lower().replace("-", ":") if bssid_match else None
-            state = state_match.group(1).strip().lower() if state_match else "disconnected"
-
-            is_trusted = bssid in self._trusted_bssids if bssid else False
-
+            ssid = ssid_m.group(1).strip() if ssid_m else None
+            bssid = bssid_m.group(1).strip().lower().replace("-", ":") if bssid_m else None
+            state = state_m.group(1).strip().lower() if state_m else "disconnected"
             return {
                 "connected": state == "connected",
                 "ssid": ssid,
                 "bssid": bssid,
-                "is_trusted": is_trusted,
+                "is_trusted": (bssid in self._trusted_bssids) if bssid else False,
                 "state": state,
             }
         except Exception as e:
@@ -70,142 +70,61 @@ class NetworkGuard:
             return {"connected": False, "error": str(e)}
 
     def parse_arp_table(self, custom_output: Optional[str] = None) -> List[Dict[str, str]]:
-        """
-        Parse the current ARP table into structured IP -> MAC mappings.
-        Accepts custom_output for unit testing.
-        """
-        mappings = []
+        """Parse the current ARP table into structured IP -> MAC mappings."""
+        mappings: List[Dict[str, str]] = []
         try:
-            if custom_output is not None:
-                output = custom_output
-            else:
-                res = subprocess.run(
-                    ["arp", "-a"],
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-                )
-                output = res.stdout
-
-            # Match: IP address, Physical (MAC) Address, Type (dynamic/static)
-            pattern = re.compile(
-                r"(\d{1,3}(?:\.\d{1,3}){3})\s+([0-9a-fA-F]{2}[-:][0-9a-fA-F]{2}[-:][0-9a-fA-F]{2}[-:][0-9a-fA-F]{2}[-:][0-9a-fA-F]{2}[-:][0-9a-fA-F]{2})\s+(\w+)"
-            )
-
-            for match in pattern.finditer(output):
+            output = custom_output if custom_output is not None else run_hidden_cmd(["arp", "-a"]).stdout
+            for match in _ARP_ROW_RE.finditer(output):
                 ip = match.group(1)
                 mac = match.group(2).lower().replace("-", ":")
-                entry_type = match.group(3).lower()
-
-                # Filter out broadcast/multicast (ff:ff:ff:ff:ff:ff, 224.x.x.x, 255.255.255.255)
-                if mac == "ff:ff:ff:ff:ff:ff" or ip.startswith("224.") or ip.startswith("239.") or ip == "255.255.255.255":
+                if mac == "ff:ff:ff:ff:ff:ff" or ip.startswith(("224.", "239.")) or ip == "255.255.255.255":
                     continue
-
-                mappings.append({
-                    "ip": ip,
-                    "mac": mac,
-                    "type": entry_type,
-                })
-
+                mappings.append({"ip": ip, "mac": mac, "type": match.group(3).lower()})
         except Exception as e:
             logger.error(f"[Security] Error parsing ARP table: {e}")
-
         return mappings
 
     def check_arp_anomalies(self, arp_entries: Optional[List[Dict[str, str]]] = None) -> List[Dict[str, Any]]:
-        """
-        Detect active ARP Poisoning / Spoofing anomalies.
-        An anomaly occurs when multiple distinct IP addresses share the exact same unicast MAC address.
-        """
+        """Detect ARP spoofing when multiple distinct IPs share the same MAC address."""
         entries = arp_entries if arp_entries is not None else self.parse_arp_table()
-        anomalies = []
-
-        # Map MAC -> list of IPs
         mac_to_ips: Dict[str, List[str]] = {}
         for item in entries:
-            mac = item["mac"]
-            ip = item["ip"]
-            if mac not in mac_to_ips:
-                mac_to_ips[mac] = []
-            mac_to_ips[mac].append(ip)
+            mac_to_ips.setdefault(item["mac"], []).append(item["ip"])
 
-        # Look for duplicate IP mappings on a single MAC
-        for mac, ips in mac_to_ips.items():
-            if len(ips) > 1:
-                # Potential ARP Poisoning / MITM attack!
-                anomalies.append({
-                    "type": "arp_poisoning_suspected",
-                    "mac": mac,
-                    "conflicting_ips": ips,
-                    "description": f"Multiple IP addresses ({', '.join(ips)}) share the identical MAC address ({mac}). Likely active Man-In-The-Middle attack.",
-                })
-
-        return anomalies
-
-    def isolate_network(self) -> Dict[str, Any]:
-        """
-        Emergency Network Kill-Switch (Dual-Layer Containment):
-        1. Layer 1 (Software): Blocks all outbound IP traffic via Windows Firewall.
-        2. Layer 2 (Physical Hardware): Disables active network adapters (Wi-Fi/Ethernet) at the driver level.
-        """
-        try:
-            logger.critical("[Security] EMERGENCY NETWORK ISOLATION TRIGGERED (Dual-Layer)!")
-            
-            # 1. Add emergency blocking rule to Windows Firewall
-            subprocess.run(
-                ["netsh", "advfirewall", "firewall", "add", "rule",
-                 "name=DARKI_EMERGENCY_ISOLATION", "dir=out", "action=block"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-            )
-
-            # 2. Hardware-level adapter disconnect via PowerShell
-            if os.name == "nt":
-                subprocess.run(
-                    ["powershell", "-Command", "Disable-NetAdapter -Name '*' -Confirm:$false"],
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                    creationflags=subprocess.CREATE_NO_WINDOW,
-                )
-
-            self._isolated = True
-            return {
-                "success": True,
-                "status": "network_isolated",
-                "message": "Dual-layer isolation active: Outbound firewall blocked & network adapters hardware-disabled.",
+        return [
+            {
+                "type": "arp_poisoning_suspected",
+                "mac": mac,
+                "conflicting_ips": ips,
+                "description": (
+                    f"Multiple IP addresses ({', '.join(ips)}) share the identical MAC address ({mac}). "
+                    "Likely active Man-In-The-Middle attack."
+                ),
             }
-        except Exception as e:
-            logger.error(f"[Security] Network isolation failed: {e}")
-            return {"success": False, "error": str(e)}
+            for mac, ips in mac_to_ips.items()
+            if len(ips) > 1
+        ]
 
-    def restore_network(self) -> Dict[str, Any]:
-        """Restore network traffic and re-enable network adapters after an incident is resolved."""
+    def _toggle_network_state(self, isolate: bool) -> Dict[str, Any]:
         try:
-            # 1. Remove firewall rule
-            subprocess.run(
-                ["netsh", "advfirewall", "firewall", "delete", "rule",
-                 "name=DARKI_EMERGENCY_ISOLATION"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-            )
+            if isolate:
+                logger.critical("[Security] EMERGENCY NETWORK ISOLATION TRIGGERED (Dual-Layer)!")
+                fw_cmd = ["netsh", "advfirewall", "firewall", "add", "rule", "name=DARKI_EMERGENCY_ISOLATION", "dir=out", "action=block"]
+                ps_cmd = "Disable-NetAdapter -Name '*' -Confirm:$false"
+            else:
+                fw_cmd = ["netsh", "advfirewall", "firewall", "delete", "rule", "name=DARKI_EMERGENCY_ISOLATION"]
+                ps_cmd = "Enable-NetAdapter -Name '*' -Confirm:$false"
 
-            # 2. Re-enable network adapters via PowerShell
+            run_hidden_cmd(fw_cmd)
             if os.name == "nt":
-                subprocess.run(
-                    ["powershell", "-Command", "Enable-NetAdapter -Name '*' -Confirm:$false"],
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                    creationflags=subprocess.CREATE_NO_WINDOW,
-                )
-
-            self._isolated = False
+                run_hidden_cmd(["powershell", "-Command", ps_cmd])
+            self._isolated = isolate
+            if isolate:
+                return {
+                    "success": True,
+                    "status": "network_isolated",
+                    "message": "Dual-layer isolation active: Outbound firewall blocked & network adapters hardware-disabled.",
+                }
             logger.info("[Security] Network isolation lifted. Adapters and connectivity restored.")
             return {
                 "success": True,
@@ -213,8 +132,17 @@ class NetworkGuard:
                 "message": "Emergency isolation lifted. Network adapters re-enabled and connectivity restored.",
             }
         except Exception as e:
-            logger.error(f"[Security] Network restore failed: {e}")
+            label = "isolation" if isolate else "restore"
+            logger.error(f"[Security] Network {label} failed: {e}")
             return {"success": False, "error": str(e)}
+
+    def isolate_network(self) -> Dict[str, Any]:
+        """Emergency dual-layer network kill-switch (firewall + adapter disable)."""
+        return self._toggle_network_state(isolate=True)
+
+    def restore_network(self) -> Dict[str, Any]:
+        """Restore normal network traffic and re-enable network adapters."""
+        return self._toggle_network_state(isolate=False)
 
     @property
     def is_isolated(self) -> bool:

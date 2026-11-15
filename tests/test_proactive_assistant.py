@@ -94,12 +94,15 @@ class TestNotificationListener:
 class TestProactiveEngine:
     """Test advance event reminders and scheduler."""
 
-    def test_schedule_and_fire_reminder(self):
+    def test_schedule_and_fire_reminder(self, tmp_path):
         """Test scheduling a reminder and firing when due."""
+        from orchestra.memory.database import MemoryDatabase
+        test_db = MemoryDatabase(db_path=tmp_path / "proactive_test.db")
         voice_alerts = []
         engine = ProactiveEngine(
             router=None,
             on_voice_alert=lambda text: voice_alerts.append(text),
+            db=test_db,
         )
 
         # Create a reminder due 0.1s in the past

@@ -5,10 +5,9 @@ Hardware-backed encryption for user credentials, candidate vault, and private to
 Uses Windows Data Protection API (DPAPI) tied to the logged-in Windows user account.
 """
 
-import os
 import base64
 import logging
-from typing import Optional
+import os
 
 logger = logging.getLogger("orchestra.memory.vault")
 

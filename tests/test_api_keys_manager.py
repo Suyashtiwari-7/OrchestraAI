@@ -133,3 +133,31 @@ def test_custom_keys_manager(tmp_path):
     assert "groq" in providers
     assert "gemini" in providers
 
+
+def test_duplicate_key_ids_repaired_without_overwrite(tmp_path):
+    import json
+
+    cfg = tmp_path / "custom_keys.json"
+    env = tmp_path / ".env"
+    env.write_text("", encoding="utf-8")
+    cfg.write_text(json.dumps([
+        {"id": "key_1", "key": "gsk_groq_original_1111", "provider": "groq", "priority": 1, "is_active": True},
+        {"id": "key_3", "key": "AIzaSy_gemini_orig_2222", "provider": "gemini", "priority": 2, "is_active": True},
+        {"id": "key_3", "key": "sk-or-v1-openrouter_3333", "provider": "openrouter", "priority": 3, "is_active": True},
+    ]), encoding="utf-8")
+
+    mgr = CustomKeysManager(config_path=cfg, env_path=env)
+    loaded = mgr.get_keys(masked=False)
+    ids = [k["id"] for k in loaded]
+    assert len(ids) == len(set(ids)) == 3
+
+    # Re-saving masked payload must preserve OpenRouter's real key even if duplicate IDs were sent
+    mgr.save_keys([
+        {"id": "key_1", "key": "gsk_••••••••••••1111", "provider": "groq", "priority": 1, "is_active": True},
+        {"id": "key_3", "key": "AIza••••••••••••2222", "provider": "gemini", "priority": 2, "is_active": True},
+        {"id": "key_3", "key": "sk-o••••••••••••3333", "provider": "openrouter", "priority": 3, "is_active": True},
+    ])
+    final_keys = {k["provider"]: k["key"] for k in mgr.get_keys(masked=False)}
+    assert final_keys["gemini"] == "AIzaSy_gemini_orig_2222"
+    assert final_keys["openrouter"] == "sk-or-v1-openrouter_3333"
+

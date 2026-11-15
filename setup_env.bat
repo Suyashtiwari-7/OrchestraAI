@@ -67,7 +67,9 @@ if not exist ".env" (
 :: 5. Create Desktop Shortcut
 echo.
 echo [*] Creating Desktop Shortcut (DARKI AI)...
-powershell -Command "$WshShell = New-Object -ComObject WScript.Shell; $Shortcut = $WshShell.CreateShortcut(\"$env:USERPROFILE\Desktop\DARKI AI.lnk\"); $Shortcut.TargetPath = \"$PSScriptRoot\run_darki.bat\"; $Shortcut.WorkingDirectory = \"$PSScriptRoot\"; $Shortcut.Save(); if (Test-Path \"$env:USERPROFILE\OneDrive\Desktop\") { Copy-Item \"$env:USERPROFILE\Desktop\DARKI AI.lnk\" \"$env:USERPROFILE\OneDrive\Desktop\DARKI AI.lnk\" -Force }" >nul 2>&1
+set "ROOT_DIR=%~dp0"
+if "%ROOT_DIR:~-1%"=="\" set "ROOT_DIR=%ROOT_DIR:~0,-1%"
+powershell -NoProfile -Command "$WshShell = New-Object -ComObject WScript.Shell; $Shortcut = $WshShell.CreateShortcut(\"$env:USERPROFILE\Desktop\DARKI AI.lnk\"); $Shortcut.TargetPath = \"%ROOT_DIR%\run_darki.bat\"; $Shortcut.WorkingDirectory = \"%ROOT_DIR%\"; $Shortcut.IconLocation = \"%ROOT_DIR%\orchestra\static\favicon.ico,0\"; $Shortcut.Save(); if (Test-Path \"$env:USERPROFILE\OneDrive\Desktop\") { Copy-Item \"$env:USERPROFILE\Desktop\DARKI AI.lnk\" \"$env:USERPROFILE\OneDrive\Desktop\DARKI AI.lnk\" -Force }" >nul 2>&1
 echo [+] Desktop shortcut ready!
 
 :: 6. Verification
@@ -81,7 +83,9 @@ echo    1. Double-click "DARKI AI" on your Desktop.
 echo    2. Or double-click "run_darki.bat" in this folder.
 echo.
 echo  Hotkeys ^& Activation:
-echo    - Press Ctrl + 0 or Ctrl + Num 0 to open chat.
+echo    - Hold  Alt + S : Push-to-Talk voice command (works anywhere)
+echo    - Press Alt + R : Summon or hide the floating companion
+echo    - Press Alt + C : Open or focus the Full Chat window
 echo    - Say "Hey DARKI" for hands-free voice commands.
 echo.
 pause

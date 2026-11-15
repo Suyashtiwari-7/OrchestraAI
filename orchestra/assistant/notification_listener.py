@@ -6,13 +6,13 @@ Captures incoming messages and notifications across:
 - Native Windows applications via Win32 Window text inspection
 """
 
+import logging
 import os
 import re
-import time
-import logging
 import threading
+import time
 from dataclasses import dataclass, field
-from typing import Dict, Any, List, Optional, Callable
+from typing import Callable, List, Optional
 
 logger = logging.getLogger("orchestra.assistant.notifications")
 

@@ -127,3 +127,26 @@ class TestConnectedMemoryGraph:
         results = self.db.get_relevant_insights("coding environment preferences and software development tools")
         assert len(results) >= 1
         assert any("Antigravity IDE" in r.get("value", "") for r in results)
+
+    def test_casual_greetings_do_not_pull_unrelated_insights(self):
+        """Short casual queries like 'hi' or 'hi sexy' must not inject unrelated media/hour habits."""
+        from orchestra.memory.user_profile import UserProfileMemory
+
+        self.db.save_insights_batch([
+            {
+                "category": "Behavioral Preferences",
+                "key": "media_playback_method",
+                "value": "Prefers opening YouTube in the browser specifically for music/video playback, rather than using OS default media handlers or Spotify",
+                "importance": 8,
+            },
+            {
+                "category": "preference",
+                "key": "favorite_song",
+                "value": "Despacito",
+                "importance": 7,
+            },
+        ])
+        prof = UserProfileMemory(db=self.db)
+        assert self.db.get_relevant_insights("hi") == []
+        assert self.db.get_relevant_insights("hi sexy") == []
+        assert prof.get_system_context("hi sexy") == ""

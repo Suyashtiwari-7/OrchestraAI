@@ -1,0 +1,1268 @@
+"""
+OrchestraAI — Spatial 3D & Frosted Glass Desktop Chat Popup
+============================================================
+Apple visionOS, Arc Browser, and Raycast-inspired spatial interface:
+- Deep obsidian (#080A0F) frosted glass container with 1px top-lit specular rim
+- Smooth 20px rounded squircle window geometry and soft drop shadows
+- Minimalist typography and pill capsules
+- Real-time reactivity for J.A.R.V.I.S., DARKI, and Aiko personas
+"""
+
+import base64
+import os
+from pathlib import Path
+import re
+import sys
+import threading
+import time
+from typing import Any, Dict, Optional
+import requests
+
+from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, Qt, QTimer, QEvent, QRectF, pyqtSignal
+from PyQt6.QtGui import (
+    QColor,
+    QCursor,
+    QFont,
+    QGuiApplication,
+    QImage,
+    QPainterPath,
+    QPixmap,
+    QRegion,
+)
+from PyQt6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QScrollArea,
+    QSizeGrip,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .dpi_utils import API_BASE
+from .spatial_theme import (
+    SPATIAL_PALETTE,
+    MacTrafficLight,
+    SpatialBotAvatarBadge,
+    SpatialButton,
+    SpatialCameraSensorBadge,
+    SpatialChamferedCard,
+    SpatialCircularGlassLens,
+    SpatialCommunicatorFrame,
+    SpatialGlassFrame,
+    SpatialIndicator,
+    SpatialKeycapBadge,
+    SpatialMiniToggle,
+    SpatialSendPill,
+    SpatialWaveformPill,
+    paint_circular_glass_lens,
+    paint_spatial_glass_panel,
+    resolve_spatial_palette,
+    spatial_font,
+    spatial_font_css_stack,
+)
+
+
+_CMD_PREFIX_RE = re.compile(r"^/(?:system|open|agent|image|search|scrape)\s+(.+)$", re.IGNORECASE | re.DOTALL)
+
+
+def _clean_user_display_text(text: str) -> str:
+    """Strip redundant leading slash-command prefixes (like `/system `) for readable UI display."""
+    raw = str(text or "")
+    m = _CMD_PREFIX_RE.match(raw.strip())
+    return m.group(1).strip() if m else raw
+
+
+def qimage_to_png_base64(image: QImage) -> str:
+    """Encode a QImage as raw base64 PNG payload ready for ChatRequest.image_base64."""
+    ba = QByteArray()
+    buf = QBuffer(ba)
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    image.save(buf, "PNG")
+    buf.close()
+    return base64.b64encode(bytes(ba)).decode("ascii")
+
+
+class HoldToTalkButton(QPushButton):
+    """Dual-mode voice button: hold >=220ms for PTT, tap <220ms for timed listen."""
+
+    quick_clicked = pyqtSignal()
+    hold_started = pyqtSignal()
+    hold_released = pyqtSignal()
+    HOLD_THRESHOLD_MS = 220
+
+    def __init__(self, text: str = "🎙️", parent=None):
+        super().__init__(text, parent)
+        self._hold_active = self._pressed = False
+        self._hold_timer = QTimer(self)
+        self._hold_timer.setSingleShot(True)
+        self._hold_timer.timeout.connect(self._activate_hold)
+
+    def _activate_hold(self):
+        if self._pressed and not self._hold_active:
+            self._hold_active = True
+            self.hold_started.emit()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._pressed, self._hold_active = True, False
+            self._hold_timer.start(self.HOLD_THRESHOLD_MS)
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._hold_timer.stop()
+            was_pressed, was_hold = self._pressed, self._hold_active
+            self._pressed = self._hold_active = False
+            if was_hold:
+                self.hold_released.emit()
+            elif was_pressed and self.rect().contains(event.position().toPoint()):
+                self.quick_clicked.emit()
+        super().mouseReleaseEvent(event)
+
+
+class ChatBubblePopup(QWidget):
+    """Next-gen visionOS frosted glass quick chat popup themed in deep obsidian and electric cyan."""
+
+    send_message = pyqtSignal(str)
+    send_payload = pyqtSignal(str, str)  # (prompt, image_base64_or_empty)
+    open_full_chat = pyqtSignal()
+    cancel_task = pyqtSignal()
+    trigger_voice = pyqtSignal()
+    ptt_pressed = pyqtSignal()
+    ptt_released = pyqtSignal()
+    switch_character_requested = pyqtSignal()
+    settings_requested = pyqtSignal()
+    auto_closed = pyqtSignal()
+    _history_loaded = pyqtSignal(list)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.resize(480, 750)
+        self.setMinimumSize(440, 620)
+        self.setMaximumSize(720, 980)
+
+        self.chat_history: list = []
+        self._closed: bool = False
+        self._pending_image_base64: Optional[str] = None
+        self._pending_image_label: str = ""
+        self._ptt_active: bool = False
+        self._loading_active: bool = False
+        self._auto_close_suppressed: bool = False
+        self._last_auto_closed_ts: float = 0.0
+        self._prev_outside_mouse_down: bool = False
+        self._win32_user32 = self._resolve_win32_user32()
+        self._outside_watch_timer = QTimer(self)
+        self._outside_watch_timer.setInterval(45)
+        self._outside_watch_timer.timeout.connect(self._check_outside_mouse_click)
+        self._character: Dict[str, Any] = {
+            "id": "darki",
+            "name": "DARKI",
+            "role_badge": "Spatial Copilot",
+            "avatar_emoji": "🤖",
+            "avatar_url": "/logo.png",
+            "theme": {"accent": "#00F2FE"},
+        }
+        self._setup_ui()
+        self.apply_character_theme(self._character)
+        self._history_loaded.connect(self._apply_loaded_history)
+        self.load_recent_history()
+        if (app := QApplication.instance()) is not None:
+            app.applicationStateChanged.connect(self._on_application_state_changed)
+
+    @staticmethod
+    def _resolve_win32_user32():
+        if sys.platform != "win32" or os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+            return None
+        try:
+            import ctypes
+            return None if QGuiApplication.platformName() == "offscreen" else ctypes.windll.user32
+        except Exception:
+            return None
+
+    def _palette(self) -> Dict[str, str]:
+        return resolve_spatial_palette(self._character)
+
+    def _resolve_avatar_pixmap(self, size: int = 24) -> Optional[QPixmap]:
+        avatar_url = (self._character.get("avatar_url") or "/logo.png").lstrip("/")
+        static_dir = Path(__file__).resolve().parent.parent / "static"
+        img_path = static_dir / avatar_url
+        if not img_path.exists():
+            img_path = static_dir / "logo.png"
+        if img_path.exists():
+            pix = QPixmap(str(img_path))
+            if not pix.isNull():
+                return pix.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        return None
+
+    @staticmethod
+    def _make_icon_btn(text: str, tooltip: str, w: int, h: int, slot=None, variant: str = "text") -> SpatialButton:
+        btn = SpatialButton(text, variant=variant, radius=8.0)
+        btn.setToolTip(tooltip)
+        btn.setFixedSize(w, h)
+        if slot is not None:
+            btn.clicked.connect(slot)
+        return btn
+
+    def _make_amber_gem_btn(self, icon: str, tooltip: str, slot=None) -> QPushButton:
+        btn = QPushButton(icon, self)
+        btn.setFixedSize(24, 24)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setToolTip(tooltip)
+        btn.setFont(spatial_font(9, QFont.Weight.Bold))
+        btn.setStyleSheet("""
+            QPushButton {
+                background: rgba(245, 158, 11, 0.12);
+                border: 1px solid rgba(245, 158, 11, 0.55);
+                border-radius: 12px;
+                color: #F59E0B;
+            }
+            QPushButton:hover {
+                background: rgba(245, 158, 11, 0.28);
+                border: 1px solid rgba(251, 191, 36, 0.90);
+                color: #FDE68A;
+            }
+            QPushButton:pressed {
+                background: rgba(245, 158, 11, 0.45);
+            }
+        """)
+        if slot:
+            btn.clicked.connect(slot)
+        return btn
+
+    def _build_header(self) -> QHBoxLayout:
+        header = QHBoxLayout()
+        header.setContentsMargins(6, 2, 6, 2)
+        header.setSpacing(10)
+
+        # 1. Left Sensor Array (Ambient sensor + camera lens aperture)
+        self.sensor_badge = SpatialCameraSensorBadge(parent=self)
+        header.addWidget(self.sensor_badge, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        header.addStretch(1)
+
+        # 2. Glowing Futuristic Centered Logo
+        from PyQt6.QtWidgets import QGraphicsDropShadowEffect
+        self.title_label = QLabel("D Λ R K I")
+        self.title_label.setFont(spatial_font(13, QFont.Weight.Bold))
+        self.title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.title_label.setStyleSheet(
+            "color: #E0F2FE; background: transparent; letter-spacing: 3.2px; padding: 2px 8px;"
+        )
+        shadow = QGraphicsDropShadowEffect(self.title_label)
+        shadow.setColor(QColor(0, 242, 254, 210))
+        shadow.setBlurRadius(16)
+        shadow.setOffset(0, 0)
+        self.title_label.setGraphicsEffect(shadow)
+        header.addWidget(self.title_label, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        header.addStretch(1)
+
+        # 3. Right Control Cluster
+        right_box = QVBoxLayout()
+        right_box.setContentsMargins(0, 0, 0, 0)
+        right_box.setSpacing(4)
+        right_box.setAlignment(Qt.AlignmentFlag.AlignRight)
+
+        btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(0, 0, 0, 0)
+        btn_row.setSpacing(6)
+
+        self.settings_btn = self._make_amber_gem_btn("⚙", "Settings (Companion, Voice, Context & API Keys)", slot=self.settings_requested.emit)
+        self.expand_btn = self._make_amber_gem_btn("⤢", "Expand to Full Spatial Workspace (Alt+C)", slot=self._on_expand_clicked)
+        self.power_btn = self._make_amber_gem_btn("⏻", "Power Off / Close", slot=self._on_power_off)
+
+        btn_row.addWidget(self.settings_btn)
+        btn_row.addWidget(self.expand_btn)
+        btn_row.addWidget(self.power_btn)
+        right_box.addLayout(btn_row)
+
+        toggle_row = QHBoxLayout()
+        toggle_row.setContentsMargins(0, 0, 0, 0)
+        toggle_row.addStretch()
+        self.mini_toggle = SpatialMiniToggle(checked=True, parent=self)
+        self.mini_toggle.setToolTip("Toggle Voice / Audio Mode")
+        self.switch_pill = self.mini_toggle
+        toggle_row.addWidget(self.mini_toggle)
+        right_box.addLayout(toggle_row)
+
+        header.addLayout(right_box)
+        return header
+
+    def _build_hero_section(self) -> QWidget:
+        """Photorealistic 3D Circular Glass Lens & Bento Grid Hero (Ref: Images 2, 3, 4)."""
+        hero = QWidget(self.card)
+        hero.setObjectName("HeroSection")
+        hero.setStyleSheet("background: transparent;")
+        layout = QVBoxLayout(hero)
+        layout.setContentsMargins(8, 12, 8, 8)
+        layout.setSpacing(12)
+        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        # 1. 110px 3D Circular Glass Lens Widget (Ref: Image 4)
+        lens_container = QHBoxLayout()
+        lens_container.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.hero_lens = SpatialCircularGlassLens(size=112, accent_hex=SPATIAL_PALETTE["accent"], parent=hero)
+        self.hero_lens.setToolTip("3D Spatial Liquid Core • Click to Speak (Alt+S)")
+        self.hero_lens.clicked.connect(self.trigger_voice.emit)
+        lens_container.addWidget(self.hero_lens)
+        layout.addLayout(lens_container)
+
+        # 2. Greeting & Subtitle Typography
+        text_layout = QVBoxLayout()
+        text_layout.setSpacing(3)
+        text_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.hero_greeting = QLabel("Spatial Intelligence")
+        self.hero_greeting.setFont(spatial_font(15, QFont.Weight.Bold))
+        self.hero_greeting.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.hero_greeting.setStyleSheet("color: #F0F4FA; background: transparent; letter-spacing: -0.2px;")
+
+        self.hero_sub = QLabel("Frosted Glassmorphism · Tap a task or speak freely")
+        self.hero_sub.setFont(spatial_font(9, QFont.Weight.Normal))
+        self.hero_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.hero_sub.setStyleSheet("color: #8E9EB5; background: transparent;")
+
+        text_layout.addWidget(self.hero_greeting)
+        text_layout.addWidget(self.hero_sub)
+        layout.addLayout(text_layout)
+
+        # 3. 2x2 Bento Grid of Chamfered Squircle Glass Cards (Images 2 & 3)
+        bento = QVBoxLayout()
+        bento.setSpacing(8)
+
+        # Row 1
+        r1 = QHBoxLayout()
+        r1.setSpacing(8)
+        self.card_timer = SpatialChamferedCard("Focus Timer", "25m Pomodoro", "⏱️", accent_hex="#F59E0B", prompt="Set a 25 minute focus timer", parent=hero)
+        self.card_timer.clicked.connect(lambda: self._on_quick_task_clicked("Set a 25 minute focus timer"))
+        self.card_vision = SpatialChamferedCard("Screen Vision", "Diagnose active app", "🖥️", accent_hex="#00F2FE", prompt="What is on my screen? Analyze active window.", parent=hero)
+        self.card_vision.clicked.connect(lambda: self._on_quick_task_clicked("What is on my screen? Analyze the active window."))
+        r1.addWidget(self.card_timer)
+        r1.addWidget(self.card_vision)
+        bento.addLayout(r1)
+
+        # Row 2
+        r2 = QHBoxLayout()
+        r2.setSpacing(8)
+        self.card_memory = SpatialChamferedCard("Memory & Notes", "Reminders & facts", "🧠", accent_hex="#A855F7", prompt="What reminders and project memory do I have stored?", parent=hero)
+        self.card_memory.clicked.connect(lambda: self._on_quick_task_clicked("What reminders and project memory do I have stored?"))
+        self.card_system = SpatialChamferedCard("System Status", "Hardware & apps", "⚡", accent_hex="#10B981", prompt="System status: check battery, volume, running apps", parent=hero)
+        self.card_system.clicked.connect(lambda: self._on_quick_task_clicked("System status: check battery, volume, running apps"))
+        r2.addWidget(self.card_memory)
+        r2.addWidget(self.card_system)
+        bento.addLayout(r2)
+
+        layout.addLayout(bento)
+        return hero
+
+    def _build_attachment_bar(self) -> QFrame:
+        pal = self._palette()
+        self.attachment_frame = SpatialGlassFrame(radius=14.0, parent=self)
+        self.attachment_frame.setObjectName("AttachmentBar")
+        att_outer = QVBoxLayout(self.attachment_frame)
+        att_outer.setContentsMargins(10, 8, 10, 8)
+        att_outer.setSpacing(6)
+
+        att_top = QHBoxLayout()
+        att_top.setSpacing(8)
+        self.att_thumb = QLabel()
+        self.att_thumb.setFixedSize(56, 38)
+        self.att_thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.att_thumb.setStyleSheet(f"border: 1px solid {pal['line_hi']}; background: {pal['panel']}; border-radius: 6px;")
+        att_top.addWidget(self.att_thumb)
+
+        self.att_info_label = QLabel("IMG // Attached Image")
+        self.att_info_label.setFont(spatial_font(9, QFont.Weight.Medium))
+        self.att_info_label.setStyleSheet(f"color: {pal['ink']}; background: transparent;")
+        att_top.addWidget(self.att_info_label, 1)
+
+        self.att_clear_btn = self._make_icon_btn("✕", "Remove attached image", 24, 24, self.clear_attached_image, variant="danger")
+        att_top.addWidget(self.att_clear_btn)
+        att_outer.addLayout(att_top)
+
+        chips_row = QWidget(self.attachment_frame)
+        chips_row.setStyleSheet("background: transparent;")
+        att_chips = QHBoxLayout(chips_row)
+        att_chips.setContentsMargins(0, 0, 0, 0)
+        att_chips.setSpacing(6)
+        self._att_chip_buttons: list[SpatialButton] = []
+        for chip_label, chip_prompt in (
+            ("Explain", "Explain what is shown in this attached image clearly."),
+            ("Fix / Debug", "Identify any issues or errors here and explain how to fix them."),
+            ("Summarize", "Summarize the key points visible in this image."),
+        ):
+            chip_btn = SpatialButton(chip_label, variant="ghost", radius=11, parent=chips_row)
+            chip_btn.setFont(spatial_font(8, QFont.Weight.Medium))
+            chip_btn.setFixedHeight(22)
+            chip_btn.clicked.connect(lambda _=False, p=chip_prompt: self._send_quick_visual_prompt(p))
+            att_chips.addWidget(chip_btn)
+            self._att_chip_buttons.append(chip_btn)
+        att_chips.addStretch()
+        att_outer.addWidget(chips_row)
+        self.attachment_frame.setVisible(False)
+        return self.attachment_frame
+
+    def _build_quick_tasks_bar(self) -> QWidget:
+        """Day-to-day quick tasks bar with frosted glass pills (Ref: Images 2, 3, 4)."""
+        pal = self._palette()
+        bar = QWidget(self)
+        bar.setObjectName("QuickTasksBar")
+        bar.setStyleSheet("background: transparent;")
+        bl = QHBoxLayout(bar)
+        bl.setContentsMargins(2, 0, 2, 4)
+        bl.setSpacing(6)
+
+        tasks = [
+            ("⏱️ 25m Timer", "Set a 25 minute focus timer"),
+            ("🖥️ Screen", "What is on my screen? Analyze active window"),
+            ("🧠 Memory", "What reminders and project memory do I have stored?"),
+            ("⚡ System", "System status: check battery, volume, running apps"),
+        ]
+
+        self._quick_task_buttons = []
+        for label, prompt in tasks:
+            btn = SpatialButton(label, variant="ghost", radius=11.0, parent=bar)
+            btn.setFont(spatial_font(8, QFont.Weight.Medium))
+            btn.setFixedHeight(22)
+            btn.setToolTip(prompt)
+            btn.clicked.connect(lambda checked=False, p=prompt: self._on_quick_task_clicked(p))
+            bl.addWidget(btn)
+            self._quick_task_buttons.append(btn)
+        bl.addStretch()
+        return bar
+
+    def _on_quick_task_clicked(self, prompt: str):
+        if hasattr(self, "input_field") and self.input_field:
+            self.input_field.setText(prompt)
+            self._on_send()
+
+    def _build_input_card(self) -> QFrame:
+        pal = self._palette()
+        self.input_card = SpatialGlassFrame(radius=22.0, parent=self)
+        self.input_card.setObjectName("InputCapsuleDock")
+        self.input_card.setFixedHeight(48)
+        ic_layout = QHBoxLayout(self.input_card)
+        ic_layout.setContentsMargins(10, 4, 8, 4)
+        ic_layout.setSpacing(8)
+        ic_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+
+        # 1. Attachment Paperclip Button
+        self.attach_btn = self._make_icon_btn("📎", "Attach image or file", 28, 28, self._on_attach_file, variant="ghost")
+        ic_layout.addWidget(self.attach_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        # 2. Glowing Amber RMS Audio Waveform Pill
+        self.waveform_pill = SpatialWaveformPill(parent=self.input_card)
+        self.waveform_pill.setToolTip("Voice waveform · Tap to speak (Alt+S)")
+        self.waveform_pill.clicked.connect(self.trigger_voice.emit)
+        ic_layout.addWidget(self.waveform_pill, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        # Keyboard hotkey hint badge (retained for headless testing)
+        self.ptt_hint_key = SpatialKeycapBadge("ALT+S", accent_hex="#F59E0B", parent=self.input_card)
+        self.ptt_hint_key.setVisible(False)
+
+        # 3. Borderless Text Input Field
+        self.input_field = QLineEdit()
+        self.input_field.setFont(spatial_font(10))
+        self.input_field.setPlaceholderText("Ask DARKI anything...")
+        self.input_field.setStyleSheet(
+            f"QLineEdit {{ background: transparent; border: none; color: #F0F4FA;"
+            f" font-family: {spatial_font_css_stack()}; font-size: 13px; padding: 2px 4px; selection-background-color: rgba(245, 158, 11, 0.4); }}"
+        )
+        self.input_field.returnPressed.connect(self._on_send)
+        ic_layout.addWidget(self.input_field, 1, Qt.AlignmentFlag.AlignVCenter)
+
+        # Hidden legacy mic_btn for backward compatibility
+        self.mic_btn = HoldToTalkButton("🎙️", self.input_card)
+        self.mic_btn.setVisible(False)
+
+        # 4. Glowing Sunset Amber SEND Pill Button
+        self.send_btn = SpatialSendPill("SEND", parent=self.input_card)
+        self.send_btn.clicked.connect(self._on_send)
+        ic_layout.addWidget(self.send_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        # 5. STOP / Cancel button
+        self.cancel_btn = SpatialButton("STOP", variant="danger", radius=12, parent=self.input_card)
+        self.cancel_btn.setToolTip("Cancel running task")
+        self.cancel_btn.setFixedSize(60, 28)
+        self.cancel_btn.clicked.connect(self._on_cancel)
+        self.cancel_btn.setVisible(False)
+        ic_layout.addWidget(self.cancel_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        return self.input_card
+
+    def _setup_ui(self):
+        main_layout = QVBoxLayout(self)
+        main_layout.setContentsMargins(4, 4, 4, 4)
+        self.card = SpatialCommunicatorFrame(parent=self)
+        self.card.setObjectName("ChatCommunicatorCard")
+        card_layout = QVBoxLayout(self.card)
+        card_layout.setContentsMargins(18, 14, 18, 14)
+        card_layout.setSpacing(8)
+
+        card_layout.addLayout(self._build_header())
+
+        # Hero Centerpiece Section (Ref: Images 2, 3, 4)
+        self.hero_container = self._build_hero_section()
+        card_layout.addWidget(self.hero_container, 1)
+
+        self.scroll_area = QScrollArea()
+        self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll_area.viewport().setAutoFillBackground(False)
+        self.scroll_area.viewport().setStyleSheet("background: transparent;")
+        self.scroll_container = QWidget()
+        self.scroll_container.setStyleSheet("background: transparent;")
+        self.scroll_layout = QVBoxLayout(self.scroll_container)
+        self.scroll_layout.setContentsMargins(0, 4, 2, 4)
+        self.scroll_layout.setSpacing(10)
+        self.scroll_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.scroll_area.setWidget(self.scroll_container)
+        card_layout.addWidget(self.scroll_area, 1)
+
+        # Initially show hero if no chat history
+        self.hero_container.setVisible(True)
+        self.scroll_area.setVisible(False)
+
+        self.options_container = QWidget()
+        self.options_container.setStyleSheet("background: transparent;")
+        self.options_layout = QHBoxLayout(self.options_container)
+        self.options_layout.setContentsMargins(2, 2, 2, 2)
+        self.options_layout.setSpacing(6)
+        self.options_container.setVisible(False)
+        card_layout.addWidget(self.options_container)
+
+        card_layout.addWidget(self._build_attachment_bar())
+        self.quick_tasks_bar = self._build_quick_tasks_bar()
+        self.quick_tasks_bar.setVisible(False)
+        card_layout.addWidget(self.quick_tasks_bar)
+        card_layout.addWidget(self._build_input_card())
+
+        grip_layout = QHBoxLayout()
+        grip_layout.setContentsMargins(2, 0, 0, 0)
+        self.footer_hint = QLabel("ESC CLOSE · ENTER SEND")
+        self.footer_hint.setFont(spatial_font(8))
+        self.footer_hint.setStyleSheet(f"color: {SPATIAL_PALETTE['ink_3']}; background: transparent; letter-spacing: 0.5px;")
+        self.footer_hint.setVisible(False)
+        grip_layout.addWidget(self.footer_hint)
+        grip_layout.addStretch()
+        self.size_grip = QSizeGrip(self)
+        self.size_grip.setStyleSheet("background: transparent;")
+        grip_layout.addWidget(self.size_grip)
+        card_layout.addLayout(grip_layout)
+        main_layout.addWidget(self.card)
+
+        self.card.installEventFilter(self)
+        self.card.setMouseTracking(True)
+
+    def apply_character_theme(self, profile: Dict[str, Any]):
+        """Update popup palette, header branding & chat bubbles dynamically."""
+        if not profile:
+            return
+        self._character = profile
+        pal = self._palette()
+        self._apply_chrome_theme(profile, pal)
+        self._apply_input_theme(profile, pal)
+        self._update_chat_display()
+
+    def _apply_chrome_theme(self, profile: Dict[str, Any], pal: Dict[str, str]):
+        accent = pal["accent"]
+
+        self.card.set_colors(fill_hex=pal["panel"], border_hex=pal["line_hi"])
+        char_name = str(profile.get("name", "DARKI"))
+        self.title_label.setText("D Λ R K I" if char_name.upper() == "DARKI" else char_name)
+        self.title_label.setStyleSheet(
+            "color: #E0F2FE; background: transparent; letter-spacing: 3.2px; padding: 2px 8px;"
+        )
+
+        if hasattr(self, "role_label") and self.role_label:
+            self.role_label.setText(str(profile.get("role_badge", "Spatial Copilot")))
+
+        if hasattr(self, "title_icon") and self.title_icon:
+            if pix := self._resolve_avatar_pixmap(18):
+                self.title_icon.setPixmap(pix)
+                self.title_icon.setStyleSheet("background: transparent;")
+            else:
+                self.title_icon.setPixmap(QPixmap())
+                self.title_icon.setText(profile.get("avatar_emoji", "🤖"))
+                self.title_icon.setStyleSheet("font-size: 12px; background: transparent;")
+
+        if hasattr(self, "status_dot") and self.status_dot:
+            self.status_dot.set_state("busy" if self._loading_active else "on", accent_hex=accent)
+
+        if hasattr(self, "hero_lens") and self.hero_lens:
+            self.hero_lens.set_accent(accent)
+            self.hero_lens.set_labels(char_name, "SPATIAL CORE")
+
+        if hasattr(self, "hero_greeting") and self.hero_greeting:
+            self.hero_greeting.setText(f"{char_name} Spatial Copilot")
+
+        if hasattr(self, "switch_pill") and self.switch_pill:
+            self.switch_pill.setText(f"{profile.get('avatar_emoji', '🎭')} Switch")
+            self.switch_pill.set_variant("ghost", accent_hex=accent)
+
+        self.scroll_area.setStyleSheet(
+            f"QScrollArea {{ background: transparent; border: none; }}"
+            f" QScrollBar:vertical {{ background: transparent; width: 3px; margin: 0px; border: none; }}"
+            f" QScrollBar::groove:vertical {{ background: transparent; border: none; }}"
+            f" QScrollBar::handle:vertical {{ background: rgba(245, 158, 11, 0.20); border-radius: 1px; min-height: 24px; }}"
+            f" QScrollBar::handle:vertical:hover {{ background: rgba(245, 158, 11, 0.65); }}"
+            " QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }"
+            " QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: none; }"
+        )
+
+    def _apply_input_theme(self, profile: Dict[str, Any], pal: Dict[str, str]):
+        accent = pal["accent"]
+        line_hi = pal["line_hi"]
+
+        self.input_card.set_colors(fill_hex="rgba(12, 16, 24, 0.85)", border_hex="rgba(245, 158, 11, 0.35)")
+        self.input_field.setStyleSheet(
+            f"QLineEdit {{ background: transparent; border: none; color: #F0F4FA;"
+            f" font-family: {spatial_font_css_stack()}; font-size: 13px; padding: 2px 4px; selection-background-color: rgba(245, 158, 11, 0.4); }}"
+        )
+        self.input_field.setPlaceholderText(
+            "Ask about this attached image..." if self._pending_image_base64 else f"Ask {profile.get('name', 'DARKI')} anything..."
+        )
+        if hasattr(self, "attachment_frame") and self.attachment_frame:
+            self.attachment_frame.set_colors(fill_hex=pal["bg"], border_hex=pal["line_hot"])
+            self.att_info_label.setStyleSheet(f"color: {pal['ink']}; background: transparent;")
+            self.att_thumb.setStyleSheet(f"border: 1px solid {line_hi}; background: {pal['panel']}; border-radius: 6px;")
+            for chip_btn in getattr(self, "_att_chip_buttons", []):
+                chip_btn.set_variant("ghost", accent_hex=accent)
+
+        if hasattr(self, "attach_btn") and self.attach_btn:
+            self.attach_btn.set_variant("ghost", accent_hex=accent)
+        if hasattr(self, "ptt_hint_key"):
+            self.ptt_hint_key._accent = "#F59E0B"
+            self.ptt_hint_key.update()
+        if hasattr(self, "footer_hint") and self.footer_hint:
+            self.footer_hint.setStyleSheet(f"color: {pal['ink_3']}; background: transparent; letter-spacing: 0.5px;")
+
+    def open_with_crt_beam(self):
+        """Show popup with smooth spatial reveal."""
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def set_attached_image(self, image_base64: str, label: str = "Attached Image"):
+        """Attach a local image cleanly for multimodal Q&A."""
+        if not image_base64:
+            self.clear_attached_image()
+            return
+        payload = image_base64.split(",", 1)[1].strip() if "," in image_base64 and image_base64.lower().startswith("data:") else image_base64.strip()
+        self._pending_image_base64 = payload
+        self._pending_image_label = label or "Attached Image"
+
+        try:
+            raw = base64.b64decode(payload)
+            pix = QPixmap()
+            if pix.loadFromData(raw):
+                dims = f"{pix.width()}×{pix.height()}"
+                thumb = pix.scaled(56, 38, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                self.att_thumb.setPixmap(thumb)
+                self.att_info_label.setText(f"IMG // {self._pending_image_label} ({dims})")
+            else:
+                self.att_thumb.setText("IMG")
+                self.att_info_label.setText(f"IMG // {self._pending_image_label}")
+        except Exception:
+            self.att_thumb.setText("IMG")
+            self.att_info_label.setText(f"IMG // {self._pending_image_label}")
+
+        self.attachment_frame.setVisible(True)
+        self.input_field.setPlaceholderText("Ask about this attached image...")
+        self.input_field.setFocus()
+
+    def clear_attached_image(self):
+        """Clear any pending image attachment."""
+        self._pending_image_base64 = None
+        self._pending_image_label = ""
+        self.att_thumb.setPixmap(QPixmap())
+        self.attachment_frame.setVisible(False)
+        self.input_field.setPlaceholderText(f"Ask {self._character.get('name', 'DARKI')} anything...")
+
+    def consume_attached_image(self) -> Optional[str]:
+        """Return pending image_base64 (if any) and clear the attachment strip."""
+        img = self._pending_image_base64
+        if img:
+            self.clear_attached_image()
+        return img
+
+    def set_voice_listening_ui(self, is_listening: bool, is_ptt: bool = False):
+        """Reflect active Hold-to-Talk or wake listening visually on the mic button and 3D lens."""
+        pal = self._palette()
+        self._ptt_active = is_listening and is_ptt
+        if hasattr(self, "hero_lens") and self.hero_lens:
+            self.hero_lens.set_pulse(1.0 if is_listening else 0.0)
+        if hasattr(self, "circular_lens") and self.circular_lens:
+            self.circular_lens.set_pulse(1.0 if is_listening else 0.0)
+        if hasattr(self, "ptt_hint_key"):
+            self.ptt_hint_key.set_down(bool(is_listening and is_ptt))
+        if is_listening:
+            self.mic_btn.setText("●" if is_ptt else "🎙️")
+            self.mic_btn.setStyleSheet(
+                f"QPushButton {{ background: {pal['danger_bg']}; border: 1px solid {pal['danger']};"
+                f" border-radius: 12px; font-size: 13px; color: {pal['danger']}; font-weight: bold; }}"
+            )
+            if hasattr(self, "status_dot") and self.status_dot:
+                self.status_dot.set_state("busy", accent_hex=pal["danger"] if is_ptt else pal["accent"])
+            self.mic_btn.setToolTip("Recording Push-to-Talk... Release to send!" if is_ptt else "Listening for your voice... speak now!")
+        else:
+            self.mic_btn.setText("🎙️")
+            if hasattr(self, "status_dot") and self.status_dot:
+                self.status_dot.set_state("busy" if self._loading_active else "on", accent_hex=pal["accent"])
+            self.apply_character_theme(self._character)
+            self.mic_btn.setToolTip("Hold to Talk (or Hold Alt+S anywhere) • Tap to Listen")
+
+    def _send_quick_visual_prompt(self, prompt_text: str):
+        if not prompt_text:
+            return
+        self.input_field.setText(prompt_text)
+        self._on_send()
+
+    def _on_expand_clicked(self):
+        self.hide()
+        self.open_full_chat.emit()
+
+    def clear_history_display(self):
+        self.chat_history = []
+        self.options_container.setVisible(False)
+        self._update_chat_display()
+
+    def set_auto_close_suppressed(self, suppressed: bool):
+        self._auto_close_suppressed = bool(suppressed)
+
+    def was_auto_closed_recently(self, window_sec: float = 0.35) -> bool:
+        return (time.monotonic() - self._last_auto_closed_ts) < window_sec
+
+    def auto_close_from_outside(self):
+        if not self.isVisible() or self._auto_close_suppressed:
+            return
+        app = QApplication.instance()
+        if app and (app.activeModalWidget() is not None or app.activePopupWidget() is not None):
+            return
+        self._last_auto_closed_ts = time.monotonic()
+        self.hide()
+        self.auto_closed.emit()
+
+    def _on_application_state_changed(self, state):
+        if state != Qt.ApplicationState.ApplicationActive:
+            self.auto_close_from_outside()
+
+    def _check_outside_mouse_click(self):
+        if not self.isVisible() or self._auto_close_suppressed:
+            self._prev_outside_mouse_down = False
+            return
+        app = QApplication.instance()
+        if app and (app.activeModalWidget() is not None or app.activePopupWidget() is not None):
+            return
+        user32 = self._win32_user32
+        if user32 is None:
+            return
+        any_down = bool((user32.GetAsyncKeyState(0x01) | user32.GetAsyncKeyState(0x02)) & 0x8000)
+        just_pressed = any_down and not self._prev_outside_mouse_down
+        self._prev_outside_mouse_down = any_down
+        if not just_pressed:
+            return
+        pos = QCursor.pos()
+        if self.frameGeometry().adjusted(-4, -4, 4, 4).contains(pos):
+            return
+        if app and app.widgetAt(pos) is not None:
+            return
+        self.auto_close_from_outside()
+
+    def _on_attach_file(self):
+        self.set_auto_close_suppressed(True)
+        try:
+            from PyQt6.QtWidgets import QFileDialog
+            path, _ = QFileDialog.getOpenFileName(
+                self, f"Attach file or image to {self._character.get('name', 'DARKI')}", "", "All Files (*.*)"
+            )
+            if path:
+                if path.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".bmp")):
+                    img = QImage(path)
+                    if not img.isNull():
+                        if max(img.width(), img.height()) > 1600:
+                            img = img.scaled(1600, 1600, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                        b64 = qimage_to_png_base64(img)
+                        self.set_attached_image(b64, label=Path(path).name)
+                        return
+                cur = self.input_field.text().strip()
+                self.input_field.setText(f"{cur} [File: {path}]".strip())
+                self.input_field.setFocus()
+        except Exception:
+            pass
+        finally:
+            self.set_auto_close_suppressed(False)
+            if self.isVisible():
+                self.raise_()
+                self.activateWindow()
+                self.input_field.setFocus()
+
+    def load_recent_history(self):
+        def _fetch():
+            try:
+                resp = requests.get(f"{API_BASE}/api/history?limit=15", timeout=2)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    history = data.get("history", [])
+                    if history and not self.chat_history:
+                        formatted = []
+                        for entry in history[-4:]:
+                            role = "user" if entry.get("role") == "user" else "bot"
+                            content = entry.get("content", "").strip()
+                            timestamp_raw = entry.get("timestamp")
+                            time_str = ""
+                            if timestamp_raw:
+                                try:
+                                    from datetime import datetime
+                                    dt = datetime.fromisoformat(str(timestamp_raw).replace("Z", "+00:00"))
+                                    time_str = dt.strftime("%H:%M")
+                                except Exception:
+                                    time_str = ""
+                            if not time_str:
+                                time_str = time.strftime("%H:%M")
+                            if content:
+                                formatted.append({
+                                    "sender": role,
+                                    "text": _clean_user_display_text(content) if role == "user" else content,
+                                    "time": time_str,
+                                    "model": (entry.get("model_used") or "").strip(),
+                                })
+                        if formatted and not getattr(self, "_closed", False):
+                            try:
+                                self._history_loaded.emit(formatted)
+                            except RuntimeError:
+                                pass
+            except Exception:
+                pass
+        threading.Thread(target=_fetch, daemon=True).start()
+
+    def _apply_loaded_history(self, formatted: list):
+        if getattr(self, "_closed", False):
+            return
+        if formatted and not self.chat_history:
+            self.chat_history = formatted
+            self._update_chat_display()
+
+    def _on_send(self):
+        text = self.input_field.text().strip()
+        if not text and self._pending_image_base64:
+            text = "What is in this image? Please analyze or explain it clearly."
+        if text:
+            img_label = self._pending_image_label
+            img_b64 = self.consume_attached_image() or ""
+            self.input_field.clear()
+            clean_disp = _clean_user_display_text(text)
+            display_text = f"[IMG: {img_label or 'Attached Image'}]\n{clean_disp}" if img_b64 else clean_disp
+            self.chat_history.append({"sender": "user", "text": display_text, "time": time.strftime("%H:%M")})
+            self._update_chat_display()
+            self.send_payload.emit(text, img_b64)
+            self.send_message.emit(text)
+
+    def _on_power_off(self):
+        if app := QApplication.instance():
+            app.quit()
+        os._exit(0)
+
+    def _on_cancel(self):
+        try:
+            requests.post(f"{API_BASE}/api/task/cancel", timeout=2)
+        except Exception:
+            pass
+        self.cancel_task.emit()
+        self.set_response("Task cancelled immediately.")
+        self.set_loading(False)
+
+    def show_proactive_banner(self, title: str, body: str):
+        """Render a proactive assistant nudge/alert inside the popup chat."""
+        t_clean = (title or "").strip()
+        b_clean = (body or "").strip()
+
+        if not b_clean:
+            msg = f"🔔 Reminder: {t_clean}"
+        elif not t_clean or t_clean.lower() == b_clean.lower():
+            msg = f"🔔 Reminder: {b_clean}"
+        elif b_clean.lower().startswith(t_clean.lower()):
+            msg = f"🔔 Reminder: {b_clean}"
+        else:
+            msg = f"🔔 {t_clean}: {b_clean}"
+
+        # In-memory deduplication if exact same alert is already the latest message
+        if self.chat_history:
+            last_text = str(self.chat_history[-1].get("text", "")).strip()
+            if last_text == msg.strip():
+                return
+
+        self.set_response(msg)
+
+    def set_streaming_text(self, text: str, model_used: str = ""):
+        """Update the active in-flight bot message incrementally during SSE streaming."""
+        clean = (text or "").replace("**", "").replace("`", "")
+        if not clean:
+            return
+        if self.chat_history and (self.chat_history[-1].get("is_loading") or self.chat_history[-1].get("is_streaming")):
+            self.chat_history[-1] = {
+                "sender": "bot",
+                "text": clean,
+                "time": time.strftime("%H:%M"),
+                "model": (model_used or "").strip(),
+                "is_streaming": True,
+            }
+        else:
+            self.chat_history.append({
+                "sender": "bot",
+                "text": clean,
+                "time": time.strftime("%H:%M"),
+                "model": (model_used or "").strip(),
+                "is_streaming": True,
+            })
+        self._update_chat_display()
+
+    def set_response(self, text: str, options: Optional[list] = None, model_used: str = ""):
+        clean = text.replace("**", "").replace("`", "")
+        if self.chat_history and (self.chat_history[-1].get("is_loading") or self.chat_history[-1].get("is_streaming")):
+            self.chat_history.pop()
+        self.chat_history.append({
+            "sender": "bot",
+            "text": clean,
+            "time": time.strftime("%H:%M"),
+            "model": (model_used or "").strip(),
+        })
+        self._update_chat_display()
+
+        while self.options_layout.count():
+            item = self.options_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+
+        pal = self._palette()
+        if options:
+            for opt in options:
+                label = opt.get("label") or opt.get("value") or ""
+                val = opt.get("value") or label
+                btn = SpatialButton(label, variant="ghost", accent_hex=pal["accent"], radius=13)
+                btn.setFont(spatial_font(9, QFont.Weight.Medium))
+                btn.setFixedHeight(26)
+                btn.clicked.connect(lambda checked=False, v=val: self._on_option_clicked(v))
+                self.options_layout.addWidget(btn)
+            self.options_container.setVisible(True)
+        else:
+            self.options_container.setVisible(False)
+
+    def _on_option_clicked(self, value: str):
+        self.options_container.setVisible(False)
+        img_b64 = self.consume_attached_image() or ""
+        self.chat_history.append({"sender": "user", "text": _clean_user_display_text(value), "time": time.strftime("%H:%M")})
+        self._update_chat_display()
+        self.send_payload.emit(value, img_b64)
+        self.send_message.emit(value)
+
+    def set_loading(self, loading: bool):
+        pal = self._palette()
+        self._loading_active = bool(loading)
+        if hasattr(self, "hero_lens") and self.hero_lens:
+            self.hero_lens.set_pulse(0.85 if loading else 0.0)
+        if hasattr(self, "circular_lens") and self.circular_lens:
+            self.circular_lens.set_pulse(0.85 if loading else 0.0)
+        if hasattr(self, "status_dot") and self.status_dot:
+            self.status_dot.set_state("busy" if loading else "on", accent_hex=pal["accent"])
+        if loading:
+            self.chat_history.append({"sender": "bot", "text": "", "is_loading": True, "time": ""})
+            self._update_chat_display()
+            self.send_btn.setEnabled(False)
+            self.send_btn.setVisible(False)
+            self.cancel_btn.setVisible(True)
+            if self.isVisible():
+                self.cancel_btn.setFocus()
+            self.input_field.setEnabled(False)
+        else:
+            if self.chat_history and (self.chat_history[-1].get("is_loading") or self.chat_history[-1].get("is_streaming")):
+                self.chat_history.pop()
+            self._update_chat_display()
+            self.input_field.setEnabled(True)
+            self.send_btn.setEnabled(True)
+            self.send_btn.setVisible(True)
+            if self.isVisible():
+                self.input_field.setFocus()
+            self.cancel_btn.setVisible(False)
+
+    def _build_message_row(self, msg: dict, max_bubble_w: int, bot_pix: Optional[QPixmap], pal: Dict[str, str]) -> QHBoxLayout:
+        accent = pal["accent"]
+        sender = msg.get("sender", "bot")
+        timestamp = msg.get("time") or time.strftime("%H:%M")
+        is_loading = msg.get("is_loading", False)
+        is_user = sender == "user" and not is_loading
+
+        row = QHBoxLayout()
+        row.setContentsMargins(4, 2 if is_loading else 3, 4, 2 if is_loading else 3)
+        row.setSpacing(0 if is_user else 8)
+
+        if is_user:
+            row.addStretch(1)
+        else:
+            # Bot avatar: organic wave blob mascot badge
+            av = SpatialBotAvatarBadge(size=28, parent=self)
+            row.addWidget(av, 0, Qt.AlignmentFlag.AlignBottom)
+
+        if is_loading:
+            bubble = SpatialGlassFrame(radius=16.0, parent=self)
+            bubble.setObjectName("TypingBubble")
+            bubble.fill_color = QColor(45, 26, 20, 195)
+            bubble.border_color = QColor(245, 158, 11, 75)
+            bl = QHBoxLayout(bubble)
+            bl.setContentsMargins(14, 8, 14, 8)
+            dots = QLabel("●  ●  ●")
+            dots.setFont(spatial_font(10, QFont.Weight.Bold))
+            dots.setStyleSheet("background: transparent; color: #F59E0B;")
+            bl.addWidget(dots)
+        else:
+            bubble = SpatialGlassFrame(radius=16.0, parent=self)
+            bubble.setObjectName("UserBubble" if is_user else "BotBubble")
+            bubble.setMaximumWidth(max_bubble_w)
+            raw_text = str(msg.get("text", ""))
+            is_reminder = raw_text.startswith("🔔") or "Reminder:" in raw_text or "Reminder (" in raw_text
+            is_error = not is_reminder and ("Tool Execution Failed" in raw_text or "Error:" in raw_text or "[ALERT]" in raw_text)
+
+            if is_user:
+                bubble.fill_color = QColor(18, 38, 52, 195)
+                bubble.border_color = QColor(56, 189, 248, 85)
+                txt_color, time_txt, time_color = "#E0F2FE", f"{timestamp} ✓✓", "#38BDF8"
+            elif is_reminder:
+                bubble.fill_color = QColor(245, 158, 11, 26)
+                bubble.border_color = QColor(245, 158, 11, 95)
+                txt_color, time_txt, time_color = "#FDE68A", timestamp, "#F59E0B"
+            elif is_error:
+                bubble.fill_color = QColor(255, 90, 95, 28)
+                bubble.border_color = QColor(255, 90, 95, 95)
+                txt_color, time_txt, time_color = "#FFD1D4", timestamp, "#FFA4A9"
+            else:
+                bubble.fill_color = QColor(45, 26, 20, 195)
+                bubble.border_color = QColor(245, 158, 11, 75)
+                model_tag = (msg.get("model") or "").strip()
+                footer_txt = f"{model_tag} · {timestamp}" if model_tag else timestamp
+                txt_color, time_txt, time_color = "#F5E8E0", footer_txt, "#D97706"
+
+            bl = QVBoxLayout(bubble)
+            bl.setContentsMargins(14, 10, 14, 8)
+            bl.setSpacing(4)
+            txt = QLabel(msg.get("text", ""))
+            txt.setWordWrap(True)
+            txt.setFont(spatial_font(10, QFont.Weight.Medium if is_user else QFont.Weight.Normal))
+            txt.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            txt.setStyleSheet(f"background: transparent; color: {txt_color}; line-height: 1.45;")
+            bl.addWidget(txt)
+            t_row = QHBoxLayout()
+            t_row.setContentsMargins(0, 0, 0, 0)
+            t_row.addStretch()
+            time_lbl = QLabel(time_txt)
+            time_lbl.setFont(spatial_font(8))
+            time_lbl.setStyleSheet(f"background: transparent; color: {time_color};")
+            t_row.addWidget(time_lbl)
+            bl.addLayout(t_row)
+
+        row.addWidget(bubble)
+        if not is_user:
+            row.addStretch(1)
+        return row
+
+    def _update_chat_display(self):
+        while self.scroll_layout.count():
+            item = self.scroll_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+            elif sub := item.layout():
+                while sub.count():
+                    if sub_w := sub.takeAt(0).widget():
+                        sub_w.deleteLater()
+
+        has_chats = bool(self.chat_history)
+        if hasattr(self, "hero_container") and self.hero_container:
+            self.hero_container.setVisible(not has_chats)
+        if hasattr(self, "scroll_area") and self.scroll_area:
+            self.scroll_area.setVisible(has_chats)
+        if hasattr(self, "quick_tasks_bar") and self.quick_tasks_bar:
+            self.quick_tasks_bar.setVisible(False)
+
+        if not has_chats:
+            return
+
+        pal = self._palette()
+        max_bubble_w = max(230, int((self.width() - 50) * 0.78))
+        bot_pix = self._resolve_avatar_pixmap(24)
+        for msg in self.chat_history:
+            self.scroll_layout.addLayout(self._build_message_row(msg, max_bubble_w, bot_pix, pal))
+        QTimer.singleShot(25, self._scroll_to_bottom)
+
+    def _scroll_to_bottom(self):
+        sb = self.scroll_area.verticalScrollBar()
+        if sb:
+            sb.setValue(sb.maximum())
+
+    def _try_system_op(self, fn, arg) -> bool:
+        wh = self.windowHandle()
+        if not wh or not hasattr(wh, fn):
+            return False
+        self.set_auto_close_suppressed(True)
+        try:
+            return bool(getattr(wh, fn)(arg) if arg is not None else getattr(wh, fn)())
+        finally:
+            self.set_auto_close_suppressed(False)
+
+    def event(self, event):
+        if event.type() == QEvent.Type.WindowDeactivate:
+            self.auto_close_from_outside()
+        return super().event(event)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.hide()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def _apply_windows_glass_blur(self):
+        """Apply Windows 10/11 DWM Blur Behind or Acrylic effect to window."""
+        if sys.platform != "win32":
+            return
+        try:
+            import ctypes
+            hwnd = int(self.winId())
+            dwmapi = ctypes.windll.dwmapi
+
+            # 1. Windows 11 Immersive Dark Mode
+            dark_mode = ctypes.c_int(1)
+            dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark_mode), ctypes.sizeof(dark_mode))
+
+            # 2. Windows 11 Acrylic system backdrop (DWMSBT_TRANSIENTWINDOW = 3)
+            backdrop = ctypes.c_int(3)
+            dwmapi.DwmSetWindowAttribute(hwnd, 38, ctypes.byref(backdrop), ctypes.sizeof(backdrop))
+
+            # 3. Extend Frame into client area
+            class MARGINS(ctypes.Structure):
+                _fields_ = [
+                    ("cxLeftWidth", ctypes.c_int),
+                    ("cxRightWidth", ctypes.c_int),
+                    ("cyTopHeight", ctypes.c_int),
+                    ("cyBottomHeight", ctypes.c_int),
+                ]
+            margins = MARGINS(-1, -1, -1, -1)
+            dwmapi.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(margins))
+
+            # 4. User32 SetWindowCompositionAttribute Acrylic fallback (Win10 / Win11)
+            class ACCENT_POLICY(ctypes.Structure):
+                _fields_ = [
+                    ("AccentState", ctypes.c_int),
+                    ("AccentFlags", ctypes.c_int),
+                    ("GradientColor", ctypes.c_int),
+                    ("AnimationId", ctypes.c_int),
+                ]
+
+            class WINDOWCOMPOSITIONATTRIBDATA(ctypes.Structure):
+                _fields_ = [
+                    ("Attribute", ctypes.c_int),
+                    ("Data", ctypes.c_void_p),
+                    ("SizeOfData", ctypes.c_size_t),
+                ]
+
+            accent = ACCENT_POLICY()
+            accent.AccentState = 3  # ACCENT_ENABLE_BLURBEHIND (clean Gaussian desktop blur behind)
+            accent.AccentFlags = 0
+            accent.GradientColor = 0
+
+            data = WINDOWCOMPOSITIONATTRIBDATA()
+            data.Attribute = 19  # WCA_ACCENT_POLICY
+            data.Data = ctypes.cast(ctypes.pointer(accent), ctypes.c_void_p)
+            data.SizeOfData = ctypes.sizeof(accent)
+
+            ctypes.windll.user32.SetWindowCompositionAttribute(hwnd, ctypes.byref(data))
+        except Exception:
+            pass
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._apply_windows_glass_blur()
+        if self._win32_user32 is not None:
+            self._prev_outside_mouse_down = bool(
+                (self._win32_user32.GetAsyncKeyState(0x01) | self._win32_user32.GetAsyncKeyState(0x02)) & 0x8000
+            )
+            self._outside_watch_timer.start()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+
+    def hideEvent(self, event):
+        self._outside_watch_timer.stop()
+        self._prev_outside_mouse_down = False
+        super().hideEvent(event)
+
+    def closeEvent(self, event):
+        self._closed = True
+        self._outside_watch_timer.stop()
+        app = QApplication.instance()
+        if app is not None:
+            try:
+                app.applicationStateChanged.disconnect(self._on_application_state_changed)
+            except Exception:
+                pass
+        super().closeEvent(event)
+
+    def _hit_edge(self, pos) -> Optional[str]:
+        rect = self.rect()
+        on_right, on_bottom = pos.x() >= rect.width() - 16, pos.y() >= rect.height() - 16
+        if on_right and on_bottom:
+            return "both"
+        if on_right:
+            return "right"
+        if on_bottom:
+            return "bottom"
+        return None
+
+    def eventFilter(self, obj, event):
+        if obj == self.card:
+            if event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+                gpt = event.globalPosition().toPoint()
+                self._drag_pos = self._start_pos = gpt
+                self._start_geometry = self.geometry()
+                pos = self.mapFromGlobal(gpt)
+                edge = self._hit_edge(pos)
+                edge_map = {
+                    "both": Qt.Edge.RightEdge | Qt.Edge.BottomEdge,
+                    "right": Qt.Edge.RightEdge,
+                    "bottom": Qt.Edge.BottomEdge,
+                }
+                if edge:
+                    if self._try_system_op("startSystemResize", edge_map[edge]):
+                        return True
+                    self._resize_direction = edge
+                    return True
+                if pos.y() <= 48:
+                    if self._try_system_op("startSystemMove", None):
+                        return True
+                    self._resize_direction = "move"
+                    return True
+                self._resize_direction = None
+
+            elif event.type() == QEvent.Type.MouseMove:
+                gpt = event.globalPosition().toPoint()
+                if not (event.buttons() & Qt.MouseButton.LeftButton):
+                    cursors = {"both": Qt.CursorShape.SizeFDiagCursor, "right": Qt.CursorShape.SizeHorCursor, "bottom": Qt.CursorShape.SizeVerCursor}
+                    self.card.setCursor(cursors.get(self._hit_edge(self.mapFromGlobal(gpt)), Qt.CursorShape.ArrowCursor))
+                elif rdir := getattr(self, "_resize_direction", None):
+                    if rdir == "move":
+                        self.move(self.pos() + (gpt - self._drag_pos))
+                        self._drag_pos = gpt
+                    else:
+                        delta = gpt - self._start_pos
+                        new_w = max(self.minimumWidth(), self._start_geometry.width() + (delta.x() if rdir in ("right", "both") else 0))
+                        new_h = max(self.minimumHeight(), self._start_geometry.height() + (delta.y() if rdir in ("bottom", "both") else 0))
+                        self.setGeometry(self._start_geometry.x(), self._start_geometry.y(), new_w, new_h)
+                    return True
+        return super().eventFilter(obj, event)

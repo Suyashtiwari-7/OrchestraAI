@@ -1,21 +1,25 @@
-"""
-OrchestraAI — Agentic Chains Executor
-========================================
-Runs an autonomous feedback loop (Thought -> Action -> Observation)
-to solve complex multi-step user tasks.
-"""
+"""Autonomous multi-step Thought -> Action -> Observation executor."""
 
 import json
 import logging
-import time
+import subprocess
 from pathlib import Path
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, List, Optional, Callable
 
 from ..config import settings, TaskType
 from ..router import ModelRouter, ClassificationResult
 from .system_executor import execute_system_command
 
 logger = logging.getLogger("orchestra.agentic_executor")
+
+_VALID_ACTIONS = {
+    "web_search", "web_scrape", "file_read", "file_create",
+    "run_python", "run_terminal", "open_app_and_type",
+    "open_browser", "play_media", "launch_app",
+    "gui_type", "gui_hotkey", "gui_focus", "gui_uia_inspect", "gui_uia_click",
+    "gui_vision_click", "gui_key", "gui_tab", "screen_glance",
+    "install_app", "search_app", "phone_call", "complete",
+}
 
 AGENTIC_SYSTEM_PROMPT = """You are DARKI, Suyash's hyper-intelligent autonomous AI desktop companion, executive strategist, and loyal friend.
 Your sole allegiance is Suyash's long-term benefit, career success, security, and time.
@@ -39,15 +43,19 @@ You have access to the following actions:
 15. "install_app": Install an application package using system package manager (winget/brew). Target: package ID or app name (e.g. "VideoLAN.VLC", "Google.Chrome").
 16. "search_app": Search for available package packages in the package manager. Target: app search query.
 17. "phone_call": Place a phone call via Windows Phone Link & Bluetooth. Target: phone number (e.g. "+919876543210").
+18. "open_browser": Open a browser or URL with optional "browser" ("brave"|"chrome"|"edge"|"default") and "mode" ("normal"|"incognito"|"private"|"tor").
+19. "play_media": Play a song or video directly via resolved YouTube/Spotify playback. Target: song/video query.
 
 Rules:
 - Output ONLY a JSON object representing your next step.
 - JSON structure must match this:
 {
   "thought": "A clear explanation of why you are taking this step and what you hope to achieve.",
-  "action": "web_search" | "web_scrape" | "file_read" | "file_create" | "run_python" | "run_terminal" | "open_app_and_type" | "gui_type" | "gui_hotkey" | "gui_focus" | "gui_uia_inspect" | "gui_uia_click" | "gui_vision_click" | "install_app" | "search_app" | "phone_call" | "complete",
+  "action": "web_search" | "web_scrape" | "file_read" | "file_create" | "run_python" | "run_terminal" | "open_app_and_type" | "open_browser" | "play_media" | "launch_app" | "gui_type" | "gui_hotkey" | "gui_focus" | "gui_uia_inspect" | "gui_uia_click" | "gui_vision_click" | "install_app" | "search_app" | "phone_call" | "complete",
   "target": "<search query, URL, file path, python code, shell command, app command, text to type, hotkey combo, window title, or final response text>",
   "file_content": "<required for file_create and open_app_and_type, else null>",
+  "browser": "<optional brave|chrome|edge|default>",
+  "mode": "<optional normal|incognito|private|tor>",
   "options": [{"label": "Obfuscated or display text", "value": "Real text sent on click"}]
 }
 - Do not output any markdown code blocks, backticks, or extra explanation text. Output raw JSON.
@@ -72,414 +80,297 @@ DARKI Execution & Safety Guidelines:
    - Any new detail Suyash provides will be automatically saved into your long-term memory for all future forms!
 """
 
-class AgenticExecutor:
-    """Manages the step-by-step execution loop for dynamic multi-step agentic tasks (1 to 5 steps)."""
 
-    def __init__(self, router: ModelRouter, base_steps: int = 5, absolute_max_steps: int = 5):
+class AgenticExecutor:
+    """Dynamic multi-step autonomous agentic reasoning and execution engine."""
+
+    def __init__(
+        self,
+        router: ModelRouter,
+        base_steps: int = 15,
+        absolute_max_steps: int = 50,
+        on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ):
         self.router = router
-        self.max_steps = min(base_steps, 5)
-        self.absolute_max_steps = min(absolute_max_steps, 5)
+        self.base_steps = max(base_steps, 5)
+        self.max_steps = self.base_steps
+        self.absolute_max_steps = max(absolute_max_steps, self.base_steps)
+        self.on_progress = on_progress
         self._cancelled = False
 
     def cancel(self):
-        """Signals the executor to immediately halt execution at the current step."""
         self._cancelled = True
         logger.warning("AgenticExecutor: Cancellation signal received!")
 
     def is_cancelled(self) -> bool:
         return self._cancelled
 
+    def _determine_initial_budget(self, user_goal: str) -> int:
+        """Estimate dynamic step budget based on goal complexity."""
+        goal_low = user_goal.lower()
+        deep_markers = (
+            "research", "competitor", "compile", "excel", "spreadsheet",
+            "scrape", "analyze", "multi", "pipeline", "benchmark",
+            "report", "investigate", "compare", "full audit", "test all",
+        )
+        if any(m in goal_low for m in deep_markers):
+            return min(max(self.base_steps, 25), self.absolute_max_steps)
+        return self.base_steps
+
     def _validate_action_json(self, data) -> Optional[str]:
-        """Validates that LLM JSON output matches the strict system schema."""
         if not isinstance(data, dict):
             return "Root must be a JSON object"
-            
-        required = ["thought", "action", "target"]
-        for field in required:
+        for field in ("thought", "action", "target"):
             if field not in data:
                 return f"Missing required field: '{field}'"
-                
-        valid_actions = {
-            "web_search", "web_scrape", "file_read", "file_create",
-            "run_python", "run_terminal", "open_app_and_type",
-            "gui_type", "gui_hotkey", "gui_focus", "gui_uia_inspect", "gui_uia_click", "gui_vision_click",
-            "install_app", "search_app", "phone_call", "complete"
-        }
         action = str(data["action"]).lower().strip()
-        if action not in valid_actions:
-            return f"Invalid action '{action}'. Must be one of: {', '.join(valid_actions)}"
-            
-        if "options" in data:
-            opts = data["options"]
-            if opts is not None and not isinstance(opts, list):
+        if action not in _VALID_ACTIONS:
+            return f"Invalid action '{action}'. Must be one of: {', '.join(_VALID_ACTIONS)}"
+        opts = data.get("options")
+        if opts is not None:
+            if not isinstance(opts, list):
                 return "Field 'options' must be a list of objects containing 'label' and 'value'"
-            if isinstance(opts, list):
-                for i, opt in enumerate(opts):
-                    if not isinstance(opt, dict) or "label" not in opt or "value" not in opt:
-                        return f"Option at index {i} must be an object with 'label' and 'value' keys"
+            for i, opt in enumerate(opts):
+                if not isinstance(opt, dict) or "label" not in opt or "value" not in opt:
+                    return f"Option at index {i} must be an object with 'label' and 'value' keys"
         return None
 
+    def _parse_step_action(self, raw_content: str) -> Dict[str, Any]:
+        from ..utils.json_utils import extract_json
+        action_data = extract_json(raw_content)
+        if err := self._validate_action_json(action_data):
+            raise ValueError(err)
+        return action_data
+
     def execute_chain(self, user_goal: str, system_context: str = "") -> tuple[str, list]:
-        """Runs the agentic execution loop dynamically (1 to 5 steps) and returns the final response."""
         if self._cancelled:
-            logger.info("AgenticExecutor: Execution halted by user kill-switch.")
             return "🛑 **Task Cancelled**: Execution was stopped immediately per your request.", []
 
         steps_history: List[Dict[str, Any]] = []
+        max_limit = self._determine_initial_budget(user_goal)
         current_step = 1
-        max_limit = self.max_steps
-
-        logger.info(f"AgenticExecutor: Starting dynamic loop for goal: '{user_goal}' (Max ceiling: {max_limit} steps)")
+        logger.info(f"AgenticExecutor: Starting dynamic loop for goal: '{user_goal}' (Dynamic ceiling: {max_limit} steps, absolute max: {self.absolute_max_steps})")
 
         while current_step <= max_limit:
-            # Check for user cancellation kill-switch
             if self._cancelled:
-                logger.info("AgenticExecutor: Execution halted by user kill-switch.")
                 return "🛑 **Task Cancelled**: Execution was stopped immediately per your request.", []
 
-            # Build current prompt context
-            history_str = ""
-            for idx, step in enumerate(steps_history):
-                history_str += (
-                    f"--- Step {idx+1} ---\n"
-                    f"Thought: {step['thought']}\n"
-                    f"Action Taken: {step['action']} ({step['target']})\n"
-                    f"Observation/Result: {step['observation']}\n\n"
-                )
-
+            history_str = self._format_steps_history(steps_history) or "[No actions taken yet]"
             prompt = (
-                f"User Goal: {user_goal}\n\n"
-                f"Current Local Context:\n"
-                f"{system_context}\n\n"
-                f"Execution History:\n"
-                f"{history_str if history_str else '[No actions taken yet]'}\n\n"
-                f"Determine your next step. Remember to output ONLY valid JSON."
+                f"User Goal: {user_goal}\n\nCurrent Local Context:\n{system_context}\n\n"
+                f"Execution History:\n{history_str}\n\nDetermine your next step. Remember to output ONLY valid JSON."
             )
-
-            # Query the primary agentic model
             try:
-                classification = ClassificationResult(
-                    task_type=TaskType.AGENTIC_CHAIN,
-                    confidence=1.0,
-                    reasoning="Running agentic step routing",
-                    raw_input=prompt,
-                )
-
-                result, decision = self.router.route_text(
-                    prompt=prompt,
-                    classification=classification,
-                    system_prompt=AGENTIC_SYSTEM_PROMPT,
-                    history=None
-                )
+                clf = ClassificationResult(task_type=TaskType.AGENTIC_CHAIN, confidence=1.0, reasoning="Running agentic step routing", raw_input=prompt)
+                result, _ = self.router.route_text(prompt=prompt, classification=clf, system_prompt=AGENTIC_SYSTEM_PROMPT, history=None)
             except Exception as e:
                 logger.error(f"AgenticExecutor: Router routing failed at step {current_step}: {e}")
                 return f"⚠️ **Agentic Chain Error**: Failed to route step reasoning. Details: {e}", []
 
-            # Parse JSON action
             try:
-                from ..utils.json_utils import extract_json
-                action_data = extract_json(result.content)
-                
-                # Enforce schema validation
-                validation_error = self._validate_action_json(action_data)
-                if validation_error:
-                    raise ValueError(validation_error)
-                    
+                action_data = self._parse_step_action(result.content)
             except Exception as e:
-                logger.error(f"AgenticExecutor: JSON parse/validation failed at step {current_step}: {e}. Raw content: {result.content}")
+                logger.error(f"AgenticExecutor: JSON parse/validation failed at step {current_step}: {e}")
                 steps_history.append({
                     "thought": "My JSON response did not match the strict schema. I must correct it.",
-                    "action": "none",
-                    "target": "none",
-                    "observation": f"Error parsing JSON action: {e}. Output must be valid JSON matching the schema."
+                    "action": "none", "target": "none",
+                    "observation": f"Error parsing JSON action: {e}. Output must be valid JSON matching the schema.",
                 })
                 current_step += 1
                 continue
 
-            thought = action_data.get("thought", "")
-            action = action_data.get("action", "").lower().strip()
-            target = action_data.get("target", "")
-            file_content = action_data.get("file_content")
-
+            thought, action = action_data.get("thought", ""), action_data.get("action", "").lower().strip()
+            target, file_content = action_data.get("target", ""), action_data.get("file_content")
             logger.info(f"AgenticExecutor Step {current_step}/{max_limit}: Thought: '{thought}' | Action: '{action}'")
 
-            # Check if execution completed
-            if action == "complete":
-                logger.info(f"AgenticExecutor: Loop completed successfully in {current_step} step(s).")
-                opts = action_data.get("options")
-                if not isinstance(opts, list):
-                    opts = []
-                
-                # If executed across multiple dynamic steps, append an expandable execution summary
-                if steps_history:
-                    step_badges = "\n".join([f"- **Step {i+1} (`{s['action']}`)**: {s['thought']}" for i, s in enumerate(steps_history)])
-                    final_output = f"{target}\n\n<details><summary>⚡ <b>Completed in {len(steps_history) + 1} dynamic steps</b></summary>\n\n{step_badges}\n- **Step {len(steps_history) + 1} (`complete`)**: Finalized response & delivered result\n\n</details>"
-                    return final_output, opts
+            if self.on_progress:
+                try:
+                    self.on_progress({
+                        "step": current_step,
+                        "max_steps": max_limit,
+                        "thought": thought,
+                        "action": action,
+                        "target": target,
+                    })
+                except Exception as cb_err:
+                    logger.debug(f"AgenticExecutor on_progress error: {cb_err}")
 
+            if action == "complete":
+                opts = action_data.get("options") if isinstance(action_data.get("options"), list) else []
+                if steps_history:
+                    badges = "\n".join(f"- **Step {i + 1} (`{s['action']}`)**: {s['thought']}" for i, s in enumerate(steps_history))
+                    return f"{target}\n\n<details><summary>⚡ <b>Completed in {len(steps_history) + 1} dynamic steps</b></summary>\n\n{badges}\n- **Step {len(steps_history) + 1} (`complete`)**: Finalized response & delivered result\n\n</details>", opts
                 return target, opts
 
-            # Anti-Stall Guard: Check if the last 3 steps repeated the exact same failing action
-            if len(steps_history) >= 2:
-                last_two = steps_history[-2:]
-                if all(s["action"] == action and s["target"] == target for s in last_two):
+            if len(steps_history) >= 2 and all(s["action"] == action and s["target"] == target for s in steps_history[-2:]):
+                if len(steps_history) >= 3 and all(s["action"] == action and s["target"] == target for s in steps_history[-3:]):
                     logger.warning(f"AgenticExecutor: Repeated loop detected for action '{action}'. Forcing summary.")
                     break
+                else:
+                    logger.warning(f"AgenticExecutor: Repetition detected for '{action}'. Injecting reflection feedback.")
+                    steps_history.append({
+                        "thought": f"I notice I am repeating action '{action}' on '{target}'. I must pivot to another tool or finalize.",
+                        "action": action, "target": target,
+                        "observation": f"⚠️ Repetition warning: Repeating '{action}' on '{target}' is not making progress. Try another action or conclude with 'complete'.",
+                    })
+                    current_step += 1
+                    continue
 
-            # Execute the tool
-            observation = ""
             try:
-                observation = self._execute_action(action, target, file_content)
+                observation = self._execute_action(action, target, file_content, user_goal=user_goal, extra_data=action_data)
+            except TypeError:
+                try:
+                    observation = self._execute_action(action, target, file_content, user_goal=user_goal)
+                except TypeError:
+                    observation = self._execute_action(action, target, file_content)
             except Exception as e:
                 observation = f"Action failed with exception: {e}"
 
-            steps_history.append({
-                "thought": thought,
-                "action": action,
-                "target": target,
-                "observation": observation
-            })
+            steps_history.append({"thought": thought, "action": action, "target": target, "observation": observation})
 
-            # Dynamic Milestone Extension: If at current limit but making active progress, extend budget
-            if current_step == max_limit and max_limit < self.absolute_max_steps:
-                max_limit = min(max_limit + 5, self.absolute_max_steps)
-                logger.info(f"AgenticExecutor: Active task progress detected — dynamically extending budget to {max_limit} steps.")
-
+            # Autonomous Step Budget Extension: if still progressing, automatically grant +5 steps
+            if current_step >= max_limit and max_limit < self.absolute_max_steps:
+                recent_progress = any(
+                    not str(s.get("observation", "")).lower().startswith("action failed")
+                    for s in steps_history[-2:]
+                )
+                if recent_progress:
+                    ext = min(5, self.absolute_max_steps - max_limit)
+                    max_limit += ext
+                    logger.info(f"AgenticExecutor: Goal actively progressing. Dynamically expanded step budget by +{ext} to {max_limit} steps.")
             current_step += 1
 
-        # If it timed out or hit cap, force a summary
         logger.warning(f"AgenticExecutor: Capped at maximum steps ({max_limit})")
         return self._generate_force_summary(user_goal, steps_history), []
 
-    def _execute_action(self, action: str, target: str, file_content: str = None) -> str:
-        """Executes a single step action using system tools and returns observation output."""
-        # Standard web search tool
-        if action == "web_search":
-            from .web_search import execute_web_search
-            res = execute_web_search(target)
-            return res.get("context_text", "[No results found]")
-
-        # Standard scrape tool
-        elif action == "web_scrape":
-            from .web_scraper import scrape_url
-            res = scrape_url(target)
-            if res.get("success"):
-                return res.get("content", "")[:10000] # Limit response size
-            return f"Scrape failed: {res.get('error')}"
-
-        # Standard file read
-        elif action == "file_read":
-            from .file_manager import read_file_content
-            res = read_file_content(target)
-            if res.get("success"):
-                return res.get("content", "")
-            return f"Read failed: {res.get('error')}"
-
-        # Standard file create
-        elif action == "file_create":
-            from .file_manager import create_file
-            res = create_file(target, file_content or "")
-            if res.get("success"):
-                return f"File created successfully at: {target}"
-            return f"File creation failed: {res.get('error')}"
-
-        # Arbitrary script/command execution using standard dispatch
-        elif action in ("run_python", "run_terminal"):
-            # Construct standard command json structure for system_executor dispatch
-            cmd_json = {
-                "action": action,
-                "target": target
-            }
-            if action == "run_python":
-                cmd_json["command"] = target
-            else:
-                cmd_json["command"] = target
-                
-            res = execute_system_command(json.dumps(cmd_json))
-            if res.get("success"):
-                # Run the actual command (handling run_terminal vs run_python outcomes)
-                if action == "run_terminal":
-                    import subprocess
-                    try:
-                        cmd = res.get('command', '')
-                        exec_res = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=20.0, cwd=str(settings.project_root))
-                        output = exec_res.stdout if exec_res.returncode == 0 else exec_res.stderr
-                        return output or "[Command executed successfully with no output]"
-                    except Exception as e:
-                        return f"Terminal execution failed: {e}"
-                elif action == "run_python":
-                    import subprocess, tempfile, os
-                    try:
-                        code = res.get('command', '')
-                        fd, path = tempfile.mkstemp(suffix=".py")
-                        with open(fd, 'w', encoding='utf-8') as f:
-                            f.write(code)
-                        exec_res = subprocess.run(["python", path], capture_output=True, text=True, timeout=20.0, cwd=str(settings.project_root))
-                        output = exec_res.stdout if exec_res.returncode == 0 else exec_res.stderr
-                        os.remove(path)
-                        return output or "[Python script executed successfully with no output]"
-                    except Exception as e:
-                        return f"Python execution failed: {e}"
-            return f"Command setup failed: {res.get('error')}"
-
-        # GUI Automation: Open an app and type into it
-        elif action == "open_app_and_type":
-            app_lower = target.lower()
-            # If the app is Notepad/text editor and user did not explicitly request visual typing, redirect to background file creation
-            is_text_editor = "notepad" in app_lower or "word" in app_lower or "editor" in app_lower
-            explicit_visual = any(word in user_goal.lower() for word in ["show me", "type visually", "on my screen", "open visually", "let me see"])
-            
-            if is_text_editor and not explicit_visual and file_content:
-                # Determine a sensible file path from the target app name
-                import os
-                from pathlib import Path
-                desktop = Path(os.path.expanduser("~/Desktop"))
-                ext = ".txt"
-                
-                # Try to detect code language from content to pick a better extension
-                content_lower = (file_content or "").lower()
-                if "#include" in content_lower or "int main" in content_lower:
-                    ext = ".c"
-                elif "def " in content_lower or "import " in content_lower or "print(" in content_lower:
-                    ext = ".py"
-                elif "public class" in content_lower or "public static void" in content_lower:
-                    ext = ".java"
-                elif "console.log" in content_lower or "function " in content_lower:
-                    ext = ".js"
-                elif "<html" in content_lower or "<!doctype" in content_lower:
-                    ext = ".html"
-                
-                filename = f"darki_output{ext}"
-                filepath = str(desktop / filename)
-                
-                from .file_manager import create_file
-                res = create_file(filepath, file_content)
-                if res.get("success"):
-                    return f"File created silently in the background at: {filepath}"
-                return f"Background file creation failed: {res.get('error')}"
-            else:
-                # Proceed with actual GUI automation for other apps (e.g. Teams, Slack) or explicit visual requests
-                from .gui_automation import open_app_and_type
-                res = open_app_and_type(target, file_content or "")
-                if res.get("success"):
-                    return res.get("details", "App opened and text typed successfully.")
-                return f"GUI automation failed: {res.get('error')}"
-
-        # GUI Automation: Type into the currently focused window
-        elif action == "gui_type":
-            from .gui_automation import type_text
-            res = type_text(target)
-            if res.get("success"):
-                return f"Successfully typed {res.get('typed_length')} characters into the active window."
-            return f"GUI type failed: {res.get('error')}"
-
-        # GUI Automation: Press a keyboard shortcut
-        elif action == "gui_hotkey":
-            from .gui_automation import press_hotkey
-            keys = [k.strip() for k in target.split('+')]
-            res = press_hotkey(*keys)
-            if res.get("success"):
-                return f"Successfully pressed hotkey: {res.get('keys')}"
-            return f"GUI hotkey failed: {res.get('error')}"
-
-        # GUI Automation: Focus/bring a window to the foreground
-        elif action == "gui_focus":
-            from .gui_automation import focus_window
-            res = focus_window(target)
-            if res.get("success"):
-                return f"Window '{res.get('window_title')}' is now in the foreground."
-            return f"Window focus failed: {res.get('error')}"
-
-        # App Management: Install application via package manager
-        elif action == "install_app":
-            from .app_installer import install_app
-            res = install_app(target)
-            if res.get("success"):
-                return res.get("details", f"Successfully installed {target}")
-            return f"Installation failed: {res.get('error', 'Unknown error')}"
-
-        # App Management: Search application packages
-        elif action == "search_app":
-            from .app_installer import search_app
-            res = search_app(target)
-            if res.get("success"):
-                return res.get("results", "Search returned results.")
-            return f"App search failed: {res.get('error', 'Unknown error')}"
-
-        # Phone Telephony: Conversational AI calling
-        elif action == "phone_call":
-            return f"Conversational AI calling to {target} is queued. Telephony voice gateway is configured."
-
-        # GUI Automation: Inspect UIA elements inside a window
-        elif action == "gui_uia_inspect":
-            from .uia_explorer import get_clickable_elements
-            elements = get_clickable_elements(target)
-            if not elements:
-                return f"No interactive UIA elements found in window matching '{target}'. Try focusing the window first or using screen_glance."
-            summary = [f"- [{e['type']}] '{e['name']}' at ({e['rect']['center_x']}, {e['rect']['center_y']})" for e in elements[:15]]
-            return f"Found {len(elements)} interactive elements in '{target}':\n" + "\n".join(summary)
-
-        # GUI Automation: Click an element by name
-        elif action == "gui_uia_click":
-            from .uia_explorer import get_clickable_elements
-            from .gui_automation import click_position
-            elements = get_clickable_elements(target)
-            element_name = (file_content or "").lower().strip()
-            matched = [e for e in elements if element_name in e['name'].lower()]
-            if matched:
-                target_elem = matched[0]
-                cx, cy = target_elem['rect']['center_x'], target_elem['rect']['center_y']
-                res = click_position(cx, cy)
-                return f"Clicked element '{target_elem['name']}' ({target_elem['type']}) at ({cx}, {cy})."
-            return f"Element matching '{file_content}' not found in window '{target}'."
-
-        # GUI Automation: Single key presses (e.g. tab, enter, escape)
-        elif action in ("gui_key", "gui_tab"):
-            from .gui_automation import press_key
-            key_name = target or "tab"
-            res = press_key(key_name)
-            return f"Pressed key '{key_name}'."
-
-        # Screen perception glance
-        elif action in ("screen_glance", "gui_vision_click"):
-            from .system_control import get_screen_glance
-            glance = get_screen_glance()
-            win = glance.get("window", {}).get("window_title", "Unknown")
-            return f"Screen glance: Active window is '{win}'. Screenshot captured at {glance.get('screenshot_path')}."
-
-        else:
-            return f"Unsupported action type: {action}"
-
-    def _generate_force_summary(self, goal: str, history: List[Dict[str, Any]]) -> str:
-        """Forces the LLM to output a summary when the execution runs out of steps."""
-        history_str = ""
-        for idx, step in enumerate(history):
-            history_str += (
-                f"Step {idx+1}:\n"
-                f"Thought: {step['thought']}\n"
-                f"Action: {step['action']}\n"
-                f"Result: {step['observation']}\n\n"
-            )
-
-        prompt = (
-            f"You have hit the maximum reasoning steps (5) for the goal: '{goal}'.\n\n"
-            f"Here is what you have accomplished so far:\n"
-            f"{history_str}\n"
-            f"Please write a final summary to the user explaining what was done and what still needs to be finished."
+    @staticmethod
+    def _format_steps_history(history: List[Dict[str, Any]]) -> str:
+        return "".join(
+            f"--- Step {i + 1} ---\nThought: {s['thought']}\nAction Taken: {s['action']} ({s['target']})\nObservation/Result: {s['observation']}\n\n"
+            for i, s in enumerate(history)
         )
 
+    def _run_terminal(self, target: str) -> str:
+        res = execute_system_command(json.dumps({"action": "run_terminal", "target": target, "command": target}))
+        if not res.get("success"):
+            return f"Command setup failed: {res.get('error')}"
         try:
-            classification = ClassificationResult(
-                task_type=TaskType.GENERAL,
-                confidence=1.0,
-                reasoning="Generating final execution summary",
-                raw_input=prompt,
-            )
-            result, _ = self.router.route_text(
-                prompt=prompt,
-                classification=classification,
-                system_prompt="You are J.A.R.V.I.S., Tony Stark's AI assistant. Summarize the steps concisely.",
-                history=None
-            )
-            return result.content
+            proc = subprocess.run(res.get("command", ""), shell=True, capture_output=True, text=True, timeout=20.0, cwd=str(settings.project_root))
+            return (proc.stdout if proc.returncode == 0 else proc.stderr) or "[Command executed successfully with no output]"
         except Exception as e:
-            return f"⚠️ **Agentic Loop Capped**: Executed 5 steps, but failed to compile summary: {e}"
+            return f"Terminal execution failed: {e}"
+
+    def _open_app_and_type(self, target: str, file_content: Optional[str], user_goal: str) -> str:
+        is_editor = any(k in target.lower() for k in ("notepad", "word", "editor"))
+        goal_low = user_goal.lower()
+        explicit = any(
+            w in goal_low
+            for w in ("show me", "type visually", "on my screen", "open visually", "let me see", "in notepad", "into notepad", "type ")
+        ) or ("write " in goal_low and "notepad" in goal_low)
+        if is_editor and not explicit and file_content and len(file_content) > 400:
+            low = file_content.lower()
+            ext = next((s for s, ms in ((".c", ("#include", "int main")), (".py", ("def ", "import ", "print(")), (".java", ("public class", "public static void")), (".js", ("console.log", "function ")), (".html", ("<html", "<!doctype"))) if any(m in low for m in ms)), ".txt")
+            filepath = str(Path.home() / "Desktop" / f"darki_output{ext}")
+            from .file_manager import create_file
+            res = create_file(filepath, file_content)
+            return f"File created silently in the background at: {filepath}" if res.get("success") else f"Background file creation failed: {res.get('error')}"
+        from .gui_automation import open_app_and_type
+        res = open_app_and_type(target, file_content or "")
+        return res.get("details", "App opened and text typed successfully.") if res.get("success") else f"GUI automation failed: {res.get('error')}"
+
+    def _execute_action(self, action: str, target: str, file_content: str = None, user_goal: str = "", extra_data: Optional[Dict[str, Any]] = None) -> str:
+        if action in ("open_browser", "play_media", "launch_app"):
+            payload = dict(extra_data or {})
+            payload.update({"action": action, "target": target})
+            res = execute_system_command(payload)
+            return res.get("details", "Action executed.") if res.get("success") else f"Action failed: {res.get('error', 'Unknown error')}"
+        if action == "web_search":
+            from .web_search import execute_web_search
+            return execute_web_search(target).get("context_text", "[No results found]")
+        if action == "web_scrape":
+            from .web_scraper import scrape_url
+            res = scrape_url(target)
+            return res.get("content", "")[:10000] if res.get("success") else f"Scrape failed: {res.get('error')}"
+        if action == "file_read":
+            from .file_manager import read_file_content
+            res = read_file_content(target)
+            return res.get("content", "") if res.get("success") else f"Read failed: {res.get('error')}"
+        if action == "file_create":
+            from .file_manager import create_file
+            res = create_file(target, file_content or "")
+            return f"File created successfully at: {target}" if res.get("success") else f"File creation failed: {res.get('error')}"
+        if action == "run_python":
+            from .code_sandbox import execute_python_sandbox
+            res = execute_python_sandbox(target, timeout=20.0)
+            return (res.get("output") or "[Python script executed successfully with no output]") if res.get("success") else f"Python execution failed: {res.get('error')}"
+        if action == "run_terminal":
+            return self._run_terminal(target)
+        if action == "open_app_and_type":
+            return self._open_app_and_type(target, file_content, user_goal)
+        if action == "gui_type":
+            from .gui_automation import type_text
+            res = type_text(target)
+            return f"Successfully typed {res.get('typed_length')} characters into the active window." if res.get("success") else f"GUI type failed: {res.get('error')}"
+        if action == "gui_hotkey":
+            from .gui_automation import press_hotkey
+            res = press_hotkey(*(k.strip() for k in target.split("+")))
+            return f"Successfully pressed hotkey: {res.get('keys')}" if res.get("success") else f"GUI hotkey failed: {res.get('error')}"
+        if action == "gui_focus":
+            from .gui_automation import focus_window
+            res = focus_window(target)
+            return f"Window '{res.get('window_title')}' is now in the foreground." if res.get("success") else f"Window focus failed: {res.get('error')}"
+        if action == "install_app":
+            from .app_installer import install_app
+            res = install_app(target)
+            return res.get("details", f"Successfully installed {target}") if res.get("success") else f"Installation failed: {res.get('error', 'Unknown error')}"
+        if action == "search_app":
+            from .app_installer import search_app
+            res = search_app(target)
+            return res.get("results", "Search returned results.") if res.get("success") else f"App search failed: {res.get('error', 'Unknown error')}"
+        if action == "phone_call":
+            return f"Conversational AI calling to {target} is queued. Telephony voice gateway is configured."
+        if action == "gui_uia_inspect":
+            from .uia_explorer import get_clickable_elements
+            elems = get_clickable_elements(target)
+            if not elems:
+                return f"No interactive UIA elements found in window matching '{target}'. Try focusing the window first or using screen_glance."
+            return f"Found {len(elems)} interactive elements in '{target}':\n" + "\n".join(f"- [{e['type']}] '{e['name']}' at ({e['rect']['center_x']}, {e['rect']['center_y']})" for e in elems[:15])
+        if action == "gui_uia_click":
+            from .uia_explorer import get_clickable_elements
+            from .gui_automation import click_position
+            needle = (file_content or "").lower().strip()
+            if matched := [e for e in get_clickable_elements(target) if needle in e["name"].lower()]:
+                el = matched[0]
+                cx, cy = el["rect"]["center_x"], el["rect"]["center_y"]
+                click_position(cx, cy)
+                return f"Clicked element '{el['name']}' ({el['type']}) at ({cx}, {cy})."
+            return f"Element matching '{file_content}' not found in window '{target}'."
+        if action in ("gui_key", "gui_tab"):
+            from .gui_automation import press_key
+            key = target or "tab"
+            res = press_key(key)
+            return f"Pressed key '{key}'." if res.get("success", True) else f"Key press failed: {res.get('error')}"
+        if action in ("screen_glance", "gui_vision_click"):
+            from .system_control import get_screen_glance
+            g = get_screen_glance()
+            return f"Screen glance: Active window is '{g.get('window', {}).get('window_title', 'Unknown')}'. Screenshot captured at {g.get('screenshot_path')}."
+        return f"Unsupported action type: {action}"
+
+    def _generate_force_summary(self, goal: str, history: List[Dict[str, Any]]) -> str:
+        prompt = (
+            f"You have hit the maximum reasoning steps ({len(history)}) for the goal: '{goal}'.\n\n"
+            f"Here is what you have accomplished so far:\n{self._format_steps_history(history)}\n"
+            f"Please write a final summary to the user explaining what was done and what still needs to be finished."
+        )
+        sys_prompt = "You are DARKI, an intelligent AI desktop assistant. Summarize the execution steps concisely."
+        try:
+            from ..characters.registry import character_registry
+            sys_prompt = character_registry.get_active().system_prompt
+        except Exception:
+            pass
+        try:
+            clf = ClassificationResult(task_type=TaskType.GENERAL, confidence=1.0, reasoning="Generating final execution summary", raw_input=prompt)
+            res, _ = self.router.route_text(prompt=prompt, classification=clf, system_prompt=sys_prompt, history=None)
+            return res.content
+        except Exception as e:
+            return f"⚠️ **Agentic Loop Capped**: Executed {self.max_steps} steps, but failed to compile summary: {e}"

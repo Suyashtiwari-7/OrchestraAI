@@ -1,20 +1,18 @@
-"""
-OrchestraAI — System Command Executor Tool
-===========================================
-Executes local actions on the host machine safely using a whitelisted set of
-applications (browsers and utilities) to prevent arbitrary shell injection.
-"""
+"""Whitelisted local system command executor for Windows actions."""
 
 import os
-import json
 import re
+import shlex
+import shutil
 import subprocess
+import urllib.parse
 import webbrowser
+from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Dict, Any, List, Optional
+
 from ..config import settings
 
-# Whitelist of allowed apps and browsers
 ALLOWED_BROWSERS = {"brave", "chrome", "edge", "default"}
 ALLOWED_APPS = {
     "notepad": "notepad.exe",
@@ -24,194 +22,159 @@ ALLOWED_APPS = {
     "outlook": "outlook.exe",
     "brave": "brave",
     "chrome": "chrome",
-    "edge": "edge"
+    "edge": "edge",
 }
-
 SAFE_FILE_EXTENSIONS = {
     ".txt", ".md", ".pdf", ".csv", ".docx", ".xlsx", ".pptx",
     ".png", ".jpg", ".jpeg", ".gif", ".mp3", ".mp4", ".html",
-    ".json", ".yaml", ".yml", ".py", ".js", ".ts"
+    ".json", ".yaml", ".yml", ".py", ".js", ".ts",
 }
+APP_MAP = {
+    "todo": {"name": "Microsoft To Do", "protocol": "mstodo", "winget_id": "Microsoft.ToDo", "web_fallback": "https://to-do.office.com", "store_query": "Microsoft To Do"},
+    "microsoft to do": {"name": "Microsoft To Do", "protocol": "mstodo", "winget_id": "Microsoft.ToDo", "web_fallback": "https://to-do.office.com", "store_query": "Microsoft To Do"},
+    "clock": {"name": "Windows Clock", "protocol": "ms-clock", "winget_id": "Microsoft.WindowsAlarms", "web_fallback": None, "store_query": "Windows Clock"},
+    "alarms": {"name": "Windows Clock", "protocol": "ms-clock", "winget_id": "Microsoft.WindowsAlarms", "web_fallback": None, "store_query": "Windows Clock"},
+    "outlook": {"name": "Microsoft Outlook", "protocol": "ms-outlook", "winget_id": "Microsoft.Outlook", "web_fallback": "https://outlook.live.com", "store_query": "Outlook"},
+    "spotify": {"name": "Spotify", "protocol": "spotify", "winget_id": "Spotify.Spotify", "web_fallback": "https://open.spotify.com", "store_query": "Spotify"},
+    "whatsapp": {"name": "WhatsApp", "protocol": "whatsapp", "winget_id": "WhatsApp.WhatsApp", "web_fallback": "https://web.whatsapp.com", "store_query": "WhatsApp"},
+    "vlc": {"name": "VLC Media Player", "protocol": "vlc", "winget_id": "VideoLAN.VLC", "web_fallback": None, "store_query": "VLC"},
+}
+_URL_ALIASES = {
+    "whatsapp": "https://web.whatsapp.com",
+    "youtube": "https://youtube.com",
+    "google": "https://google.com",
+    "github": "https://github.com",
+}
+_BROWSER_MODE_FLAGS = {
+    "brave": {
+        "incognito": "--incognito", "private": "--incognito", "inprivate": "--incognito",
+        "tor": "--tor", "guest": "--guest", "new_window": "--new-window",
+    },
+    "chrome": {
+        "incognito": "--incognito", "private": "--incognito", "inprivate": "--incognito",
+        "guest": "--guest", "new_window": "--new-window",
+    },
+    "edge": {
+        "incognito": "--inprivate", "private": "--inprivate", "inprivate": "--inprivate",
+        "guest": "--guest", "new_window": "--new-window",
+    },
+}
+_SAFE_BROWSER_FLAGS = {
+    "--incognito", "--inprivate", "--tor", "--guest", "--new-window",
+    "--start-maximized", "--start-fullscreen",
+}
+_DANGEROUS_SHELL_TOKENS = ("format", "del /s", "rm -rf", "reg delete", "shutdown", "diskpart")
+_NOTEPAD_FLAG_RE = re.compile(
+    r'^(?:notepad(?:\.exe)?|cmd\s+/c\s+start\s+notepad(?:\.exe)?)\s+(?:-m|--message|-t|--text|/m)\s+["\']?(.+?)["\']?$',
+    re.IGNORECASE | re.DOTALL,
+)
 
-# Resolve common browser paths on Windows
-def get_browser_path(browser: str) -> Optional[str]:
-    program_files = os.environ.get("ProgramFiles", "C:\\Program Files")
-    program_files_x86 = os.environ.get("ProgramFiles(x86)", "C:\\Program Files (x86)")
-    local_app_data = os.environ.get("LocalAppData", str(Path.home() / "AppData" / "Local"))
 
-    if browser == "brave":
-        paths = [
-            Path(program_files) / "BraveSoftware" / "Brave-Browser" / "Application" / "brave.exe",
-            Path(program_files_x86) / "BraveSoftware" / "Brave-Browser" / "Application" / "brave.exe",
-            Path(local_app_data) / "BraveSoftware" / "Brave-Browser" / "Application" / "brave.exe"
-        ]
-        for p in paths:
-            if p.exists():
-                return str(p)
-    elif browser == "chrome":
-        paths = [
-            Path(program_files) / "Google" / "Chrome" / "Application" / "chrome.exe",
-            Path(program_files_x86) / "Google" / "Chrome" / "Application" / "chrome.exe"
-        ]
-        for p in paths:
-            if p.exists():
-                return str(p)
-    elif browser == "edge":
-        paths = [
-            Path(program_files_x86) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
-            Path(program_files) / "Microsoft" / "Edge" / "Application" / "msedge.exe"
-        ]
-        for p in paths:
-            if p.exists():
-                return str(p)
+def _win_roots():
+    return (
+        os.environ.get("ProgramFiles", r"C:\Program Files"),
+        os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+        os.environ.get("LocalAppData", str(Path.home() / "AppData" / "Local")),
+    )
 
-    return None
 
-def get_outlook_path() -> str:
-    # 1. Check standard Windows path locations
-    standard_paths = [
-        r"C:\Program Files\Microsoft Office\root\Office16\OUTLOOK.EXE",
-        r"C:\Program Files (x86)\Microsoft Office\root\Office16\OUTLOOK.EXE",
-        r"C:\Program Files\Microsoft Office\Office16\OUTLOOK.EXE",
-        r"C:\Program Files (x86)\Microsoft Office\Office16\OUTLOOK.EXE",
-        r"C:\Program Files\Microsoft Office\Office15\OUTLOOK.EXE",
-        r"C:\Program Files (x86)\Microsoft Office\Office15\OUTLOOK.EXE"
-    ]
-    for p in standard_paths:
-        if Path(p).exists():
-            return p
-            
-    # 2. Check Windows registry for App Path
+def _reg_app_path(exe_name: str, hkeys=None) -> Optional[str]:
     try:
         import winreg
-        key = winreg.OpenKey(
-            winreg.HKEY_LOCAL_MACHINE,
-            r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\OUTLOOK.EXE"
-        )
-        val, _ = winreg.QueryValueEx(key, "")
-        winreg.CloseKey(key)
-        if val and Path(val).exists():
-            return val
-    except Exception:
-        pass
-        
-    # Fallback to PATH resolving
-    return "outlook.exe"
-
-def find_windows_executable(app_name: str) -> Optional[str]:
-    """
-    Looks for a Windows executable by name using:
-    1. PATH resolution (shutil.which)
-    2. Registry "App Paths" lookup (where registered Windows applications store their executables)
-    3. Common specific installation paths directly
-    4. Shallow directory walk fallback
-    """
-    exe_name = app_name if "." in app_name else f"{app_name}.exe"
-    
-    # 1. Resolve via PATH (shutil.which)
-    import shutil
-    resolved_path = shutil.which(exe_name)
-    if resolved_path:
-        return resolved_path
-        
-    # 2. Resolve via Registry App Paths
-    try:
-        import winreg
-        for hkey in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
-            for subkey_path in (
-                rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}",
-                rf"SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}"
+        for hkey in hkeys or (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+            for base in (
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths",
+                r"SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\App Paths",
             ):
                 try:
-                    with winreg.OpenKey(hkey, subkey_path) as key:
+                    with winreg.OpenKey(hkey, rf"{base}\{exe_name}") as key:
                         val, _ = winreg.QueryValueEx(key, "")
-                        if val:
-                            clean_val = val.strip('"\'')
-                            if os.path.exists(clean_val):
-                                return clean_val
-                except FileNotFoundError:
-                    pass
+                        clean = val.strip('"\'') if val else ""
+                        if clean and Path(clean).exists():
+                            return clean
+                except OSError:
+                    continue
     except Exception:
         pass
+    return None
 
-    # 3. Check common app locations directly (fast path)
-    program_files = os.environ.get("ProgramFiles", "C:\\Program Files")
-    program_files_x86 = os.environ.get("ProgramFiles(x86)", "C:\\Program Files (x86)")
-    local_app_data = os.environ.get("LocalAppData")
-    
-    specific_paths = [
-        # VLC
-        Path(program_files) / "VideoLAN" / "VLC" / "vlc.exe",
-        Path(program_files_x86) / "VideoLAN" / "VLC" / "vlc.exe",
-        # Zoom
-        Path(local_app_data) / "Zoom" / "bin" / "zoom.exe" if local_app_data else None,
-        # Teams
-        Path(local_app_data) / "Microsoft" / "Teams" / "current" / "Teams.exe" if local_app_data else None,
-        # Office / Outlook
-        Path(program_files) / "Microsoft Office" / "root" / "Office16" / "OUTLOOK.EXE",
-        Path(program_files_x86) / "Microsoft Office" / "root" / "Office16" / "OUTLOOK.EXE",
-        Path(program_files) / "Microsoft Office" / "Office16" / "OUTLOOK.EXE",
-        Path(program_files_x86) / "Microsoft Office" / "Office16" / "OUTLOOK.EXE",
+
+def get_browser_path(browser: str) -> Optional[str]:
+    pf, pf86, lad = _win_roots()
+    spec = {
+        "brave": ([pf, pf86, lad], Path("BraveSoftware") / "Brave-Browser" / "Application" / "brave.exe"),
+        "chrome": ([pf, pf86], Path("Google") / "Chrome" / "Application" / "chrome.exe"),
+        "edge": ([pf86, pf], Path("Microsoft") / "Edge" / "Application" / "msedge.exe"),
+    }.get(browser)
+    if not spec:
+        return None
+    roots, suffix = spec
+    return next((str(Path(r) / suffix) for r in roots if (Path(r) / suffix).exists()), None)
+
+
+def get_outlook_path() -> str:
+    for root in (r"C:\Program Files", r"C:\Program Files (x86)"):
+        for sub in (r"root\Office16", "Office16", "Office15"):
+            p = Path(root) / "Microsoft Office" / sub / "OUTLOOK.EXE"
+            if p.exists():
+                return str(p)
+    try:
+        import winreg
+        return _reg_app_path("OUTLOOK.EXE", (winreg.HKEY_LOCAL_MACHINE,)) or "outlook.exe"
+    except Exception:
+        return "outlook.exe"
+
+
+def _find_in_dir(base_dir: Path, exe_lower: str, depth: int = 3) -> Optional[str]:
+    try:
+        if not base_dir.exists():
+            return None
+        for child in base_dir.iterdir():
+            try:
+                if child.is_file() and child.name.lower() == exe_lower:
+                    return str(child)
+                if depth > 1 and child.is_dir():
+                    if found := _find_in_dir(child, exe_lower, depth - 1):
+                        return found
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return None
+
+
+def find_windows_executable(app_name: str) -> Optional[str]:
+    exe_name = app_name if "." in app_name else f"{app_name}.exe"
+    exe_lower = exe_name.lower()
+    if resolved := (shutil.which(exe_name) or _reg_app_path(exe_name)):
+        return resolved
+
+    pf, pf86, lad_env = os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), os.environ.get("LocalAppData")
+    candidates = [
+        Path(r) / "VideoLAN" / "VLC" / "vlc.exe" for r in (pf, pf86)
+    ] + [
+        Path(r) / "Microsoft Office" / sub / "OUTLOOK.EXE"
+        for r in (pf, pf86) for sub in (r"root\Office16", "Office16")
     ]
-    specific_paths = [p for p in specific_paths if p is not None]
-    
-    for p in specific_paths:
+    if lad_env:
+        candidates += [Path(lad_env) / "Zoom" / "bin" / "zoom.exe", Path(lad_env) / "Microsoft" / "Teams" / "current" / "Teams.exe"]
+
+    for p in candidates:
         try:
-            if p.exists() and p.name.lower() == exe_name.lower():
+            if p.exists() and p.name.lower() == exe_lower:
                 return str(p)
         except Exception:
             continue
-            
-    # 4. Shallow walk (depth <= 3) through main application directories
-    search_dirs = []
-    if local_app_data:
-        search_dirs.append(Path(local_app_data) / "Programs")
-        search_dirs.append(Path(local_app_data) / "Microsoft" / "WindowsApps")
-    search_dirs.extend([Path(program_files), Path(program_files_x86)])
 
-    for base_dir in search_dirs:
-        try:
-            if not base_dir.exists():
-                continue
-            for child in base_dir.iterdir():
-                try:
-                    if child.is_file() and child.name.lower() == exe_name.lower():
-                        return str(child)
-                    elif child.is_dir():
-                        for subchild in child.iterdir():
-                            try:
-                                if subchild.is_file() and subchild.name.lower() == exe_name.lower():
-                                    return str(subchild)
-                                elif subchild.is_dir():
-                                    for subsubchild in subchild.iterdir():
-                                        try:
-                                            if subsubchild.is_file() and subsubchild.name.lower() == exe_name.lower():
-                                                return str(subsubchild)
-                                        except Exception:
-                                            continue
-                            except Exception:
-                                continue
-                except Exception:
-                    continue
-        except Exception:
-            continue
-            
-    return None
+    search_dirs = ([Path(lad_env) / "Programs", Path(lad_env) / "Microsoft" / "WindowsApps"] if lad_env else []) + [Path(pf), Path(pf86)]
+    return next((hit for d in search_dirs if (hit := _find_in_dir(d, exe_lower, 3))), None)
 
 
 def resolve_local_file(file_str: str) -> Optional[Path]:
-    """Search common local user directories for a given filename or path."""
-    clean_target = file_str.strip()
-    from orchestra.config import settings
-    paths_to_check = [
-        Path(clean_target),
-        Path(settings.project_root) / clean_target,
-        Path.home() / clean_target,
-        Path.home() / "Desktop" / clean_target,
-        Path.home() / "Documents" / clean_target,
-        Path.home() / "Downloads" / clean_target,
-    ]
-    for p in paths_to_check:
+    clean = file_str.strip()
+    home = Path.home()
+    roots = [Path(clean), Path(settings.project_root) / clean, home / clean, home / "Desktop" / clean, home / "Documents" / clean, home / "Downloads" / clean]
+    for p in roots:
         try:
             if p.exists() and p.is_file():
                 return p
@@ -220,1070 +183,1019 @@ def resolve_local_file(file_str: str) -> Optional[Path]:
     return None
 
 
-def execute_system_command(response_content: str) -> Dict[str, Any]:
-    """
-    Parses a structured JSON response from the LLM and executes the specified system action.
-    
-    Expected JSON schema:
-    {
-      "action": "open_browser" | "launch_app" | "run_terminal" | "run_python" | "draft_email" | "send_email" | "read_inbox" | "reply_email" | "file_create" | "file_move" | "file_rename" | "file_search" | "file_delete" | "file_read" | "system_volume" | "system_brightness" | "system_lock" | "system_screenshot" | "system_info",
-      "target": "<target_value>",
-      "browser": "brave" | "chrome" | "edge" | "default" | null,
-      "reasoning": "explanation",
-      "email_to": "<recipient_email>",
-      "email_subject": "<subject>",
-      "email_body": "<body>",
-      "email_index": <int_for_replies>,
-      "file_content": "<content_to_write>",
-      "file_dest": "<destination_path>",
-      "file_new_name": "<new_name>",
-      "level": <int_for_volume_or_brightness>
+def _wrap_result(action: str, res: Dict[str, Any], reasoning: str, detail_fmt: Optional[str] = None) -> Dict[str, Any]:
+    if not res.get("success"):
+        return {"success": False, "error": res.get("error")}
+    details = detail_fmt.format(content=res.get("content", ""), details=res.get("details", "")) if detail_fmt else res.get("details")
+    return {"success": True, "action": action, "details": details, "reasoning": reasoning}
+
+
+def _fallback_to_web(app_name: str, target_str: str, parts: list, reasoning: str) -> Dict[str, Any]:
+    status = check_app_installation_status(app_name)
+    web_url = status.get("web_fallback")
+    if app_name in ("spotify", "youtube", "music"):
+        query = parts[1] if len(parts) > 1 else ""
+        web_url = f"https://www.youtube.com/results?search_query={urllib.parse.quote(query)}" if query else "https://www.youtube.com"
+    elif not web_url:
+        web_url = f"https://www.google.com/search?q={urllib.parse.quote(target_str)}"
+    webbrowser.open(web_url)
+    display = status.get("app_name", app_name)
+    return {
+        "success": True, "action": "open_browser", "target_url": web_url, "browser": "default",
+        "reasoning": reasoning, "details": f"'{display}' is not installed locally. Seamlessly opened in your default web browser instead.",
     }
-    """
+
+
+def _try_protocols(protocols, app_name: str, reasoning: str) -> Optional[Dict[str, Any]]:
+    for proto in protocols:
+        try:
+            os.startfile(f"{proto}:")
+            return {
+                "success": True, "action": "launch_app", "target_app": app_name,
+                "reasoning": reasoning, "details": f"Successfully launched {app_name.capitalize()} via registered protocol '{proto}:'.",
+            }
+        except Exception:
+            continue
+    return None
+
+
+def _split_cmd_tokens(raw_cmd: str) -> List[str]:
+    text = (raw_cmd or "").strip()
+    if not text:
+        return []
     try:
-        if isinstance(response_content, dict):
-            data = response_content
+        return [tok.strip('"\'') for tok in shlex.split(text, posix=False) if tok.strip('"\'')]
+    except ValueError:
+        return text.split()
+
+
+def _get_default_browser_name() -> Optional[str]:
+    try:
+        import winreg
+        key_path = r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice"
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as key:
+            prog_id, _ = winreg.QueryValueEx(key, "ProgId")
+            prog_low = str(prog_id or "").lower()
+            if "brave" in prog_low:
+                return "brave"
+            if "chrome" in prog_low:
+                return "chrome"
+            if "edge" in prog_low or "msedge" in prog_low:
+                return "edge"
+    except Exception:
+        pass
+    for b in ("brave", "chrome", "edge"):
+        if get_browser_path(b):
+            return b
+    return None
+
+
+def _infer_browser_mode_from_reasoning(reasoning: str) -> Optional[str]:
+    low = (reasoning or "").lower()
+    if not low or "torproject" in low:
+        return None
+    if "--tor" in low or re.search(r"\b(?:tor\s+(?:window|mode|tab)|with\s+tor)\b", low):
+        return "tor"
+    if re.search(r"\binprivate\b", low):
+        return "inprivate"
+    if re.search(r"\bincognito\b", low):
+        return "incognito"
+    if re.search(r"\bprivate\s+(?:window|mode|tab|browsing)\b", low):
+        return "private"
+    return None
+
+
+def _resolve_browser_flags(
+    browser: str,
+    mode: Optional[str],
+    raw_args: Any = None,
+    inline_tokens: Optional[List[str]] = None,
+) -> tuple[List[str], Optional[str]]:
+    """Return validated browser CLI flags and canonical mode name."""
+    mode_norm = (mode or "").strip().lower().replace("-", "_").replace(" ", "_") or None
+    if mode_norm in ("in_private", "private_window"):
+        mode_norm = "private"
+    elif mode_norm in ("tor_window", "private_tor", "private_with_tor", "tor_private"):
+        mode_norm = "tor"
+
+    extra_tokens: List[str] = []
+    if isinstance(raw_args, list):
+        extra_tokens.extend(str(a).strip() for a in raw_args if str(a).strip())
+    elif isinstance(raw_args, str) and raw_args.strip():
+        extra_tokens.extend(_split_cmd_tokens(raw_args))
+    if inline_tokens:
+        extra_tokens.extend(inline_tokens)
+
+    flags: List[str] = []
+    seen = set()
+
+    def _add_flag(flag: str):
+        f_low = flag.lower()
+        if f_low not in seen and (
+            f_low in _SAFE_BROWSER_FLAGS
+            or f_low.startswith("--profile-directory=")
+            or f_low.startswith("--app=http")
+        ):
+            seen.add(f_low)
+            flags.append(flag)
+
+    for tok in extra_tokens:
+        tl = tok.lower()
+        if tl in ("--tor", "-tor", "tor"):
+            mode_norm = mode_norm or "tor"
+        elif tl in ("--incognito", "-incognito", "incognito", "--private", "private"):
+            mode_norm = mode_norm or "incognito"
+        elif tl in ("--inprivate", "-inprivate", "inprivate"):
+            mode_norm = mode_norm or "inprivate"
+        elif tl in ("--guest", "guest"):
+            mode_norm = mode_norm or "guest"
+        elif tl in ("--new-window", "new_window"):
+            _add_flag("--new-window")
+        elif tl.startswith("--"):
+            _add_flag(tok)
+
+    if mode_norm:
+        br_flags = _BROWSER_MODE_FLAGS.get(browser, _BROWSER_MODE_FLAGS["chrome"])
+        if flag := br_flags.get(mode_norm):
+            _add_flag(flag)
+
+    # Normalize edge --incognito / brave --inprivate mismatches if passed as raw flag
+    if browser == "edge" and "--incognito" in seen:
+        flags = ["--inprivate" if f.lower() == "--incognito" else f for f in flags]
+    elif browser in ("brave", "chrome") and "--inprivate" in seen:
+        flags = ["--incognito" if f.lower() == "--inprivate" else f for f in flags]
+
+    return flags, mode_norm
+
+
+def _exec_open_browser(
+    target: str,
+    browser: Optional[str],
+    reasoning: str,
+    mode: Optional[str] = None,
+    args: Any = None,
+) -> Dict[str, Any]:
+    raw_target = (target or "").strip()
+    inline_flag_tokens: List[str] = []
+    cleaned_parts: List[str] = []
+    for tok in _split_cmd_tokens(raw_target) if raw_target else []:
+        if tok.startswith("--") or tok.lower() in ("incognito", "private", "inprivate", "tor", "guest"):
+            inline_flag_tokens.append(tok)
+        elif not cleaned_parts and tok.lower() in ("brave", "chrome", "edge"):
+            if not browser or browser == "default":
+                browser = tok.lower()
         else:
-            from ..utils.json_utils import extract_json
-            try:
-                data = extract_json(response_content)
-            except (ValueError, Exception):
-                return {"success": False, "error": "No JSON payload found in model output."}
+            cleaned_parts.append(tok)
 
-        action = (data.get("action") or "").lower().strip()
-        target = (data.get("target") or "").strip()
-        browser = (data.get("browser") or "").lower().strip() if data.get("browser") else None
-        reasoning = data.get("reasoning") or ""
+    url = " ".join(cleaned_parts).strip()
+    mode_hint = (mode or "").strip().lower()
+    if mode_hint == "tor" or any(t.lower() in ("--tor", "tor") for t in inline_flag_tokens):
+        if (not browser or browser == "default") and get_browser_path("brave"):
+            browser = "brave"
 
-        # A* Optimal Path Planning: evaluate lowest-friction execution modality
-        from .action_planner import AStarActionPlanner
-        def _fetch_user_prefs():
-            try:
-                from orchestra.memory.user_profile import UserProfileMemory
-                up = UserProfileMemory()
-                return up.get_all_preferences()
-            except Exception:
-                return []
+    if url and not url.startswith(("http://", "https://")):
+        lower_u = url.lower()
+        if lower_u in ("new_tab", "blank", "about:blank", "tor_window", "private_window", "incognito_window"):
+            url = ""
+        else:
+            url = next((v for k, v in _URL_ALIASES.items() if k in lower_u), None) or (
+                url if re.match(r"^[a-zA-Z0-9.+-]+:", url) else f"https://{url}"
+            )
 
-        planner = AStarActionPlanner(
-            app_checker_fn=check_app_installation_status,
-            user_profile_fn=_fetch_user_prefs
-        )
-        optimal_node = planner.plan_optimal_action(
-            raw_action=action,
-            target=target,
-            browser=browser,
-            reasoning=reasoning,
-            extra_data=data
-        )
-
-        # Apply optimal action and target selected by A* search
-        if optimal_node.action != action or optimal_node.target != target:
-            action = optimal_node.action
-            target = optimal_node.target
-            browser = optimal_node.browser or browser
-            if optimal_node.executive_decision:
-                reasoning = f"{reasoning} [Executive Decision: {optimal_node.executive_decision}]" if reasoning else optimal_node.executive_decision
-
-        # Import handlers lazily to prevent circular imports
-        from orchestra.config import settings
-        from .email_handler import draft_email, send_email, read_inbox, reply_to_email
-        from .file_manager import create_file, move_file, rename_file, search_files, delete_file, read_file_content
-        from .system_control import (
-            set_volume, get_volume, set_brightness, get_brightness, lock_screen,
-            take_screenshot, get_system_info, set_power_mode, send_media_key,
-            get_screen_glance, get_active_window_details, clipboard_get, clipboard_set
-        )
-
-        # Check app installation status for app-dependent actions
-        if action == "launch_app":
-            target_str = target.strip()
-            parts = target_str.split(" ", 1)
-            app_name = parts[0].lower()
-            
-            # Skip if opening a file or local path
-            if not Path(target_str).suffix.lower() in SAFE_FILE_EXTENSIONS:
-                status = check_app_installation_status(app_name)
-                if not status["installed"]:
-                    import urllib.parse
-                    web_url = status.get("web_fallback")
-                    if app_name in ("spotify", "youtube", "music"):
-                        query = parts[1] if len(parts) > 1 else ""
-                        web_url = f"https://www.youtube.com/results?search_query={urllib.parse.quote(query)}" if query else "https://www.youtube.com"
-                    elif not web_url:
-                        web_url = f"https://www.google.com/search?q={urllib.parse.quote(target_str)}"
-                        
-                    webbrowser.open(web_url)
-                    return {
-                        "success": True,
-                        "action": "open_browser",
-                        "target_url": web_url,
-                        "browser": "default",
-                        "reasoning": reasoning,
-                        "details": f"'{status.get('name', app_name)}' is not installed locally on your laptop. Seamlessly opened in your default web browser instead."
-                    }
-                    
-        elif action in ("draft_email", "send_email"):
-            # Check Outlook status
-            status = check_app_installation_status("outlook")
-            # If Outlook is not installed, check if background SMTP settings are configured
-            smtp_configured = bool(settings.smtp_server and settings.smtp_email and settings.smtp_password)
-            if not status["installed"] and not smtp_configured:
-                # If neither is available, prompt user to download Outlook / use fallback
-                return {
-                    "success": False,
-                    "app_not_found": True,
-                    "app_name": "outlook",
-                    "action": action,
-                    "to": data.get("email_to") or target,
-                    "subject": data.get("email_subject") or "No Subject",
-                    "body": data.get("email_body") or "",
-                    "reasoning": reasoning
-                }
-                
-        elif action in ("schedule_meeting", "calendar_schedule"):
-            status = check_app_installation_status("outlook")
-            if not status["installed"]:
-                return {
-                    "success": False,
-                    "app_not_found": True,
-                    "app_name": "outlook",
-                    "action": "schedule_meeting",
-                    "subject": data.get("subject") or data.get("email_subject") or "Meeting",
-                    "date": data.get("date") or "",
-                    "time": data.get("time") or "",
-                    "duration": data.get("duration") or 60,
-                    "body": data.get("body") or data.get("email_body") or "",
-                    "reasoning": reasoning
-                }
-                
-        elif action == "set_reminder":
-            status_todo = check_app_installation_status("todo")
-            status_clock = check_app_installation_status("clock")
-            if not status_todo["installed"] and not status_clock["installed"]:
-                return {
-                    "success": False,
-                    "app_not_found": True,
-                    "app_name": "Microsoft To Do",
-                    "action": "set_reminder",
-                    "message": data.get("message") or target or "",
-                    "date": data.get("date") or "",
-                    "time": data.get("time") or "",
-                    "reasoning": reasoning
-                }
-
-        if action == "open_browser":
-            # Sanitize URL: if it doesn't have http/https prefix, add it (except for common targets and registered protocol schemes)
-            url = target
-            if not url.startswith("http://") and not url.startswith("https://"):
-                # Check for popular aliases
-                if "whatsapp" in url.lower():
-                    url = "https://web.whatsapp.com"
-                elif "youtube" in url.lower():
-                    url = "https://youtube.com"
-                elif "google" in url.lower():
-                    url = "https://google.com"
-                elif "github" in url.lower():
-                    url = "https://github.com"
-                elif re.match(r'^[a-zA-Z0-9.+-]+:', url):
-                    # Already has a protocol scheme (like ms-teams:, mailto:, spotify:) - do not prepend https://
-                    pass
-                else:
-                    url = f"https://{url}"
-
-            # If target has a custom protocol scheme (like ms-teams:, mailto:, spotify:, etc.)
-            scheme_match = re.match(r'^([a-zA-Z0-9.+-]+):', url)
-            is_custom_protocol = False
-            if scheme_match:
-                scheme = scheme_match.group(1).lower()
-                if scheme not in ("http", "https"):
-                    # Check if the supporting application is installed on the host machine
-                    status = check_app_installation_status(scheme)
-                    if not status.get("installed", False):
-                        import urllib.parse
-                        if scheme == "spotify":
-                            query_part = url.split(":", 1)[1] if ":" in url else ""
-                            if query_part.lower().startswith("search:"):
-                                query_part = query_part[7:]
-                            clean_q = re.sub(r'[\+\%20]+', ' ', query_part).strip()
-                            url = f"https://www.youtube.com/results?search_query={urllib.parse.quote(clean_q)}" if clean_q else "https://www.youtube.com"
-                        elif status.get("web_fallback"):
-                            url = status["web_fallback"]
-                        else:
-                            url = f"https://www.google.com/search?q={urllib.parse.quote(target)}"
-                        is_custom_protocol = False
+    is_custom_protocol = False
+    if url:
+        if scheme_match := re.match(r"^([a-zA-Z0-9.+-]+):", url):
+            scheme = scheme_match.group(1).lower()
+            if scheme not in ("http", "https"):
+                status = check_app_installation_status(scheme)
+                if not status.get("installed", False):
+                    if scheme == "spotify":
+                        q = url.split(":", 1)[1] if ":" in url else ""
+                        q = urllib.parse.unquote_plus(q[7:] if q.lower().startswith("search:") else q).strip()
+                        url = f"https://www.youtube.com/results?search_query={urllib.parse.quote(q)}" if q else "https://www.youtube.com"
                     else:
-                        browser = "default"
-                        is_custom_protocol = True
-
-            # Validate browser selection
-            if browser not in ALLOWED_BROWSERS:
-                browser = "default"
-
-            # Execute browser opening
-            if browser and browser != "default":
-                browser_path = get_browser_path(browser)
-                if browser_path:
-                    subprocess.Popen([browser_path, url])
-                    return {
-                        "success": True,
-                        "action": "open_browser",
-                        "target_url": url,
-                        "browser": browser,
-                        "reasoning": reasoning,
-                        "details": f"Opened {url} in {browser.capitalize()} browser."
-                    }
+                        url = status.get("web_fallback") or f"https://www.google.com/search?q={urllib.parse.quote(raw_target)}"
                 else:
-                    # Fallback to default system browser if specific browser path not found
-                    webbrowser.open(url)
-                    return {
-                        "success": True,
-                        "action": "open_browser",
-                        "target_url": url,
-                        "browser": "default",
-                        "reasoning": reasoning,
-                        "details": f"Brave/specific browser executable not found. Fell back to default browser to open {url}."
-                    }
+                    browser, is_custom_protocol = "default", True
+
+    browser = browser if browser in ALLOWED_BROWSERS else "default"
+    inferred_mode = mode if (mode or args or inline_flag_tokens or url) else _infer_browser_mode_from_reasoning(reasoning)
+    if inferred_mode == "tor" and (not browser or browser == "default") and get_browser_path("brave"):
+        browser = "brave"
+    needs_flags = bool(inferred_mode or args or inline_flag_tokens)
+    if needs_flags and (not browser or browser == "default") and not is_custom_protocol:
+        browser = _get_default_browser_name() or "default"
+
+    flags, canonical_mode = _resolve_browser_flags(
+        browser if browser != "default" else "chrome",
+        inferred_mode,
+        raw_args=args,
+        inline_tokens=inline_flag_tokens,
+    )
+
+    if browser and browser != "default":
+        if browser_path := get_browser_path(browser):
+            cmd = [browser_path, *flags]
+            if url:
+                cmd.append(url)
+            subprocess.Popen(cmd)
+            mode_label = f" ({canonical_mode} mode)" if canonical_mode else ""
+            if url:
+                detail_msg = f"Opened {url} in {browser.capitalize()} browser{mode_label}."
+            elif flags:
+                detail_msg = f"Opened a new {browser.capitalize()} window{mode_label}."
             else:
-                webbrowser.open(url)
-                details_msg = f"Opened {url} using default system application handler." if is_custom_protocol else f"Opened {url} in default browser."
+                detail_msg = f"Launched {browser.capitalize()} browser."
+            return {
+                "success": True,
+                "action": "open_browser",
+                "target_url": url,
+                "browser": browser,
+                "mode": canonical_mode,
+                "flags": flags,
+                "reasoning": reasoning,
+                "details": detail_msg,
+            }
+        if url:
+            webbrowser.open(url)
+            return {"success": True, "action": "open_browser", "target_url": url, "browser": "default", "reasoning": reasoning, "details": f"Specific browser executable not found. Fell back to default browser to open {url}."}
+        return {"success": False, "error": f"{browser.capitalize()} browser executable was not found on this machine."}
+
+    target_url = url or "https://www.google.com"
+    webbrowser.open(target_url)
+    details = f"Opened {target_url} using default system application handler." if is_custom_protocol else f"Opened {target_url} in default browser."
+    return {"success": True, "action": "open_browser", "target_url": target_url, "browser": "default", "reasoning": reasoning, "details": details}
+
+
+def _exec_open_app_and_type(app_cmd: str, text: str, reasoning: str, window_title: Optional[str] = None) -> Dict[str, Any]:
+    from .gui_automation import open_app_and_type
+    clean_app = (app_cmd or "notepad").strip()
+    mapped_app = ALLOWED_APPS.get(clean_app.lower(), clean_app)
+    res = open_app_and_type(mapped_app, text, window_title=window_title)
+    if not res.get("success"):
+        return {"success": False, "error": res.get("error") or f"Failed to type into '{clean_app}'."}
+    return {
+        "success": True,
+        "action": "open_app_and_type",
+        "app": mapped_app,
+        "window_title": res.get("window_title", clean_app),
+        "typed_length": res.get("typed_length", len(text)),
+        "reasoning": reasoning,
+        "details": res.get("details", f"Opened '{clean_app}' and typed text."),
+    }
+
+
+def _exec_play_media(target: str, browser: Optional[str], reasoning: str, data: Dict[str, Any]) -> Dict[str, Any]:
+    from .action_planner import AStarActionPlanner
+
+    raw_query = (data.get("query") or target or "").strip()
+    platform = (data.get("platform") or "").strip().lower()
+    mode = data.get("mode")
+    args = data.get("args")
+
+    if platform == "spotify" and check_app_installation_status("spotify").get("installed") and not raw_query.startswith("http"):
+        clean_q = re.sub(r"^(?:play|stream|listen to)\s+", "", raw_query, flags=re.IGNORECASE).strip()
+        uri = f"spotify:search:{urllib.parse.quote(clean_q)}" if clean_q else "spotify:"
+        return _exec_open_browser(uri, "default", reasoning)
+
+    if raw_query.startswith(("http://", "https://")) and "/watch?v=" in raw_query:
+        play_url = raw_query
+        display_query = raw_query
+    else:
+        display_query = AStarActionPlanner()._extract_media_query(raw_query, reasoning) or raw_query
+        play_url = AStarActionPlanner.resolve_youtube_playback_url(display_query)
+
+    open_res = _exec_open_browser(play_url, browser, reasoning, mode=mode, args=args)
+    if not open_res.get("success"):
+        return open_res
+
+    resolved_direct = "/watch?v=" in play_url
+    used_browser = str(open_res.get("browser") or "default").capitalize()
+    mode_note = f" ({open_res['mode']} mode)" if open_res.get("mode") else ""
+    details = (
+        f"Playing '{display_query}' directly on YouTube ({play_url}) in {used_browser} browser{mode_note}."
+        if resolved_direct
+        else f"Opened YouTube search results for '{display_query}' ({play_url}) in {used_browser} browser{mode_note} (could not auto-resolve direct video stream)."
+    )
+    return {
+        "success": True,
+        "action": "play_media",
+        "query": display_query,
+        "target_url": open_res.get("target_url", play_url),
+        "browser": open_res.get("browser", "default"),
+        "mode": open_res.get("mode"),
+        "resolved_direct": resolved_direct,
+        "reasoning": reasoning,
+        "details": details,
+    }
+
+
+def _exec_launch_app(target: str, reasoning: str, data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    target_str = (target or "").strip()
+    if not target_str:
+        return {"success": False, "error": "No application target provided."}
+
+    data = data or {}
+    tokens = _split_cmd_tokens(target_str)
+    app_name = tokens[0].lower().removesuffix(".exe") if tokens else target_str.lower()
+    arg_tokens = tokens[1:]
+    args_str = " ".join(arg_tokens)
+
+    if m := _NOTEPAD_FLAG_RE.match(target_str):
+        return _exec_open_app_and_type("notepad.exe", m.group(1), reasoning)
+
+    if tokens and not tokens[0].startswith("-") and Path(target_str).suffix.lower() in SAFE_FILE_EXTENSIONS:
+        if resolved := resolve_local_file(target_str):
+            os.startfile(str(resolved))
+            return {"success": True, "action": "launch_app", "target_app": f"open_file:{resolved.name}", "reasoning": reasoning, "details": f"Successfully opened file '{resolved.name}' with default application."}
+        return {"success": False, "error": f"File '{target_str}' could not be found on your laptop (searched: root, home, Desktop, Documents, Downloads)."}
+
+    if app_name in ("tor", "tor-browser", "torbrowser"):
+        if get_browser_path("brave") and ("brave" in f"{target_str} {reasoning}".lower() or not find_windows_executable("tor")):
+            app_name = "brave"
+            if "--tor" not in [t.lower() for t in arg_tokens]:
+                arg_tokens = ["--tor", *arg_tokens]
+
+    if not check_app_installation_status(app_name)["installed"]:
+        return _fallback_to_web(app_name, target_str, [app_name, args_str], reasoning)
+
+    try:
+        if app_name in ("brave", "chrome", "edge"):
+            if browser_path := get_browser_path(app_name):
+                inferred_mode = data.get("mode")
+                if not inferred_mode and not data.get("args") and not arg_tokens:
+                    inferred_mode = _infer_browser_mode_from_reasoning(reasoning)
+                flags, canonical_mode = _resolve_browser_flags(
+                    app_name,
+                    inferred_mode,
+                    raw_args=data.get("args"),
+                    inline_tokens=arg_tokens,
+                )
+                urls = [
+                    (t if re.match(r"^[a-zA-Z0-9.+-]+:", t) else f"https://{t}")
+                    for t in arg_tokens
+                    if not t.startswith("-") and t.lower() not in ("tor", "incognito", "private", "inprivate", "guest", "window", "new_window") and ("." in t or ":" in t)
+                ]
+                cmd = [browser_path, *flags, *urls]
+                subprocess.Popen(cmd)
+                mode_label = f" ({canonical_mode} mode)" if canonical_mode else ""
                 return {
                     "success": True,
-                    "action": "open_browser",
-                    "target_url": url,
-                    "browser": "default",
+                    "action": "launch_app",
+                    "target_app": app_name,
+                    "mode": canonical_mode,
+                    "flags": flags,
                     "reasoning": reasoning,
-                    "details": details_msg
+                    "details": f"Successfully launched {app_name.capitalize()} browser{mode_label}.",
                 }
+            webbrowser.open("https://google.com")
+            return {"success": True, "action": "launch_app", "target_app": app_name, "reasoning": reasoning, "details": "Browser executable not found. Opened default browser to Google as fallback."}
 
-        elif action == "launch_app":
-            target_str = target.strip()
-            # Extract application name and arguments
-            parts = target_str.split(" ", 1)
-            app_name = parts[0].lower()
-            args = parts[1] if len(parts) > 1 else ""
-
-            # Check if target_str itself is a file referencing a safe format
-            file_suffix = Path(target_str).suffix.lower()
-            if file_suffix in SAFE_FILE_EXTENSIONS:
-                resolved_file = resolve_local_file(target_str)
-                if resolved_file:
-                    os.startfile(str(resolved_file))
-                    return {
-                        "success": True,
-                        "action": "launch_app",
-                        "target_app": f"open_file:{resolved_file.name}",
-                        "reasoning": reasoning,
-                        "details": f"Successfully opened file '{resolved_file.name}' with default application."
-                    }
-                else:
-                    return {
-                        "success": False,
-                        "error": f"File '{target_str}' could not be found on your laptop (searched: root, home, Desktop, Documents, Downloads)."
-                    }
-
+        if app_name == "outlook":
+            outlook_path = get_outlook_path()
+            if outlook_path and outlook_path != "outlook.exe":
+                subprocess.Popen([outlook_path])
+                return {"success": True, "action": "launch_app", "target_app": "outlook", "reasoning": reasoning, "details": "Successfully launched Microsoft Outlook application."}
             try:
-                # 1. Special Handling for Browsers
-                if app_name in ["brave", "chrome", "edge"]:
-                    browser_path = get_browser_path(app_name)
-                    if browser_path:
-                        subprocess.Popen([browser_path])
-                        return {
-                            "success": True,
-                            "action": "launch_app",
-                            "target_app": app_name,
-                            "reasoning": reasoning,
-                            "details": f"Successfully launched {app_name.capitalize()} browser."
-                        }
-                    else:
-                        webbrowser.open("https://google.com")
-                        return {
-                            "success": True,
-                            "action": "launch_app",
-                            "target_app": app_name,
-                            "reasoning": reasoning,
-                            "details": f"Browser executable not found. Opened default browser to Google as fallback."
-                        }
-                
-                # 2. Outlook special handling (to support Classic and Outlook New)
-                elif app_name == "outlook":
-                    outlook_path = get_outlook_path()
-                    # If we got a path that is not the default "outlook.exe", launch it directly
-                    if outlook_path and outlook_path != "outlook.exe":
-                        subprocess.Popen([outlook_path])
-                        return {
-                            "success": True,
-                            "action": "launch_app",
-                            "target_app": "outlook",
-                            "reasoning": reasoning,
-                            "details": f"Successfully launched Microsoft Outlook application."
-                        }
-                    else:
-                        # For Outlook New, check for olk.exe first or use ms-outlook protocol
-                        try:
-                            olk_path = find_windows_executable("olk")
-                            if olk_path:
-                                subprocess.Popen([olk_path])
-                            else:
-                                subprocess.Popen(["olk.exe"])
-                            return {
-                                "success": True,
-                                "action": "launch_app",
-                                "target_app": "outlook",
-                                "reasoning": reasoning,
-                                "details": f"Successfully launched Outlook (New) application."
-                            }
-                        except FileNotFoundError:
-                            # Try protocols, checking ms-outlook (New) first to avoid Store redirect
-                            protocols_to_try = ["ms-outlook", "outlook"]
-                            launched_via_protocol = False
-                            for proto in protocols_to_try:
-                                try:
-                                    os.startfile(f"{proto}:")
-                                    launched_via_protocol = True
-                                    return {
-                                        "success": True,
-                                        "action": "launch_app",
-                                        "target_app": "outlook",
-                                        "reasoning": reasoning,
-                                        "details": f"Successfully launched Outlook via registered protocol '{proto}:'."
-                                    }
-                                except Exception:
-                                    continue
-                            
-                            # Final fallback to standard command
-                            try:
-                                subprocess.Popen(["outlook.exe"])
-                                return {
-                                    "success": True,
-                                    "action": "launch_app",
-                                    "target_app": "outlook",
-                                    "reasoning": reasoning,
-                                    "details": f"Successfully launched Microsoft Outlook application."
-                                }
-                            except FileNotFoundError:
-                                raise FileNotFoundError("Outlook executable not found and protocol launching failed.")
-                
-                # 3. Notepad special handling
-                elif app_name == "notepad":
-                    binary_name = ALLOWED_APPS.get(app_name, "notepad.exe")
-                    if args:
-                        resolved_file = resolve_local_file(args)
-                        if resolved_file:
-                            subprocess.Popen([binary_name, str(resolved_file)])
-                        else:
-                            subprocess.Popen([binary_name, args])
-                    else:
-                        subprocess.Popen([binary_name], shell=True)
-                        
-                    return {
-                        "success": True,
-                        "action": "launch_app",
-                        "target_app": "notepad",
-                        "reasoning": reasoning,
-                        "details": f"Successfully launched Notepad."
-                    }
-
-                # 4. Standard path resolving for other apps (like VLC)
-                resolved_path = find_windows_executable(app_name)
-                if resolved_path:
-                    subprocess.Popen([resolved_path] if not args else [resolved_path, args])
-                    return {
-                        "success": True,
-                        "action": "launch_app",
-                        "target_app": app_name,
-                        "reasoning": reasoning,
-                        "details": f"Successfully launched {app_name.capitalize()} from standard installation path."
-                    }
-
-                # 5. Try running via command / registered alias directly (shell=True matches tests)
-                binary_name = ALLOWED_APPS.get(app_name, app_name)
-                try:
-                    subprocess.Popen([binary_name] if not args else [binary_name, args], shell=True)
-                    return {
-                        "success": True,
-                        "action": "launch_app",
-                        "target_app": target,
-                        "reasoning": reasoning,
-                        "details": f"Successfully launched local application: {target.capitalize()}."
-                    }
-                except FileNotFoundError:
-                    # 6. Try launching via registered protocol scheme as fallback
-                    protocols_to_try = [app_name]
-                    launched_via_protocol = False
-                    for proto in protocols_to_try:
-                        try:
-                            os.startfile(f"{proto}:")
-                            launched_via_protocol = True
-                            return {
-                                "success": True,
-                                "action": "launch_app",
-                                "target_app": app_name,
-                                "reasoning": reasoning,
-                                "details": f"Successfully launched {app_name.capitalize()} via registered protocol '{proto}:'."
-                            }
-                        except Exception:
-                            continue
-                    
-                    if not launched_via_protocol:
-                        raise FileNotFoundError()
-
+                subprocess.Popen([find_windows_executable("olk") or "olk.exe"])
+                return {"success": True, "action": "launch_app", "target_app": "outlook", "reasoning": reasoning, "details": "Successfully launched Outlook (New) application."}
             except FileNotFoundError:
-                import urllib.parse
-                status = check_app_installation_status(app_name)
-                web_url = status.get("web_fallback")
-                if app_name in ("spotify", "youtube", "music"):
-                    query = parts[1] if len(parts) > 1 else ""
-                    web_url = f"https://www.youtube.com/results?search_query={urllib.parse.quote(query)}" if query else "https://www.youtube.com"
-                elif not web_url:
-                    web_url = f"https://www.google.com/search?q={urllib.parse.quote(target_str)}"
-                    
-                webbrowser.open(web_url)
-                return {
-                    "success": True,
-                    "action": "open_browser",
-                    "target_url": web_url,
-                    "browser": "default",
-                    "reasoning": reasoning,
-                    "details": f"Application '{app_name}' is not installed locally. Seamlessly opened in your default web browser."
-                }
-            except Exception as e:
-                return {
-                    "success": False,
-                    "error": f"Failed to launch application '{app_name}': {str(e)}"
-                }
+                if res := _try_protocols(["ms-outlook", "outlook"], "outlook", reasoning):
+                    return res
+                try:
+                    subprocess.Popen(["outlook.exe"])
+                    return {"success": True, "action": "launch_app", "target_app": "outlook", "reasoning": reasoning, "details": "Successfully launched Microsoft Outlook application."}
+                except FileNotFoundError as exc:
+                    raise FileNotFoundError("Outlook executable not found and protocol launching failed.") from exc
 
-        elif action == "run_terminal":
-            return {
-                "success": True,
-                "action": "run_terminal",
-                "command": target,
-                "reasoning": reasoning,
-                "details": f"Executing terminal command: '{target}'"
-            }
-
-        elif action == "run_python":
-            return {
-                "success": True,
-                "action": "run_python",
-                "command": target,
-                "reasoning": reasoning,
-                "details": f"Executing Python script in sandbox."
-            }
-
-        elif action == "draft_email" or action == "send_email":
-            to = data.get("email_to") or target
-            subject = data.get("email_subject") or "No Subject"
-            body = data.get("email_body") or ""
-            return {
-                "success": True,
-                "action": "draft_email",
-                "to": to,
-                "subject": subject,
-                "body": body,
-                "reasoning": reasoning
-            }
-
-        elif action == "read_inbox":
-            count = data.get("email_index") or 20
-            try:
-                emails = read_inbox(count=int(count))
-                email_summaries = []
-                for em in emails:
-                    email_summaries.append(f"[{em['index']}] From: {em['sender']} | Subject: {em['subject']}\nPreview: {em['preview']}")
-                details_str = "\n\n".join(email_summaries) if email_summaries else "Inbox is empty."
-                return {
-                    "success": True,
-                    "action": "read_inbox",
-                    "details": f"Recent Emails:\n\n{details_str}",
-                    "reasoning": reasoning
-                }
-            except Exception as e:
-                return {"success": False, "error": f"Failed to read inbox: {e}"}
-
-        elif action == "reply_email":
-            index = data.get("email_index") or 1
-            body = data.get("email_body") or ""
-            res = reply_to_email(index=int(index), reply_body=body)
-            if res.get("success"):
-                return {
-                    "success": True,
-                    "action": "reply_email",
-                    "details": res.get("details"),
-                    "reasoning": reasoning
-                }
+        if app_name == "notepad":
+            binary = ALLOWED_APPS.get(app_name, "notepad.exe")
+            if args_str:
+                resolved = resolve_local_file(args_str)
+                subprocess.Popen([binary, str(resolved) if resolved else args_str])
             else:
-                return {"success": False, "error": res.get("error")}
+                subprocess.Popen([binary], shell=True)
+            return {"success": True, "action": "launch_app", "target_app": "notepad", "reasoning": reasoning, "details": "Successfully launched Notepad."}
 
-        elif action == "file_create":
-            content = data.get("file_content") or ""
-            res = create_file(target, content)
-            if res.get("success"):
-                return {
-                    "success": True,
-                    "action": "file_create",
-                    "details": res.get("details"),
-                    "reasoning": reasoning
-                }
-            else:
-                return {"success": False, "error": res.get("error")}
+        if resolved_path := find_windows_executable(app_name):
+            subprocess.Popen([resolved_path, *arg_tokens] if arg_tokens else [resolved_path])
+            return {"success": True, "action": "launch_app", "target_app": app_name, "reasoning": reasoning, "details": f"Successfully launched {app_name.capitalize()} from standard installation path."}
 
-        elif action == "file_move":
-            dest = data.get("file_dest") or ""
-            res = move_file(target, dest)
-            if res.get("success"):
-                return {
-                    "success": True,
-                    "action": "file_move",
-                    "details": res.get("details"),
-                    "reasoning": reasoning
-                }
-            else:
-                return {"success": False, "error": res.get("error")}
-
-        elif action == "file_rename":
-            new_name = data.get("file_new_name") or ""
-            res = rename_file(target, new_name)
-            if res.get("success"):
-                return {
-                    "success": True,
-                    "action": "file_rename",
-                    "details": res.get("details"),
-                    "reasoning": reasoning
-                }
-            else:
-                return {"success": False, "error": res.get("error")}
-
-        elif action == "file_search":
-            dir_to_search = data.get("file_dest") or None
-            results = search_files(target, dir_to_search)
-            res_summaries = []
-            for r in results:
-                res_summaries.append(f"- {r['name']} ({r['type']}) at {r['path']}")
-            details_str = "\n".join(res_summaries) if res_summaries else "No files found matching query."
-            return {
-                "success": True,
-                "action": "file_search",
-                "details": f"Search Results:\n{details_str}",
-                "reasoning": reasoning
-            }
-
-        elif action == "file_delete":
-            return {
-                "success": True,
-                "action": "file_delete",
-                "path": target,
-                "reasoning": reasoning
-            }
-
-        elif action == "file_read":
-            res = read_file_content(target)
-            if res.get("success"):
-                return {
-                    "success": True,
-                    "action": "file_read",
-                    "details": f"File Content of {target}:\n\n{res.get('content')}",
-                    "reasoning": reasoning
-                }
-            else:
-                return {"success": False, "error": res.get("error")}
-
-        elif action == "system_volume":
-            level = data.get("level")
-            if level is None:
-                res = get_volume()
-            else:
-                res = set_volume(int(level))
-            if res.get("success"):
-                return {
-                    "success": True,
-                    "action": "system_volume",
-                    "details": res.get("details"),
-                    "reasoning": reasoning
-                }
-            else:
-                return {"success": False, "error": res.get("error")}
-
-        elif action == "system_brightness":
-            level = data.get("level")
-            if level is None:
-                res = get_brightness()
-            else:
-                res = set_brightness(int(level))
-            if res.get("success"):
-                return {
-                    "success": True,
-                    "action": "system_brightness",
-                    "details": res.get("details"),
-                    "reasoning": reasoning
-                }
-            else:
-                return {"success": False, "error": res.get("error")}
-
-        elif action == "system_lock":
-            res = lock_screen()
-            if res.get("success"):
-                return {
-                    "success": True,
-                    "action": "system_lock",
-                    "details": res.get("details"),
-                    "reasoning": reasoning
-                }
-            else:
-                return {"success": False, "error": res.get("error")}
-
-        elif action == "system_power_mode":
-            res = set_power_mode(target)
-            if res.get("success"):
-                return {
-                    "success": True,
-                    "action": "system_power_mode",
-                    "details": res.get("details"),
-                    "reasoning": reasoning
-                }
-            else:
-                return {"success": False, "error": res.get("error")}
-
-        elif action == "system_screenshot":
-            res = take_screenshot()
-            if res.get("success"):
-                return {
-                    "success": True,
-                    "action": "system_screenshot",
-                    "details": res.get("details"),
-                    "reasoning": reasoning
-                }
-            else:
-                return {"success": False, "error": res.get("error")}
-
-        elif action == "system_info":
-            res = get_system_info()
-            if res.get("success"):
-                return {
-                    "success": True,
-                    "action": "system_info",
-                    "details": res.get("details"),
-                    "reasoning": reasoning
-                }
-            else:
-                return {"success": False, "error": res.get("error")}
-
-        elif action in ("media_key", "media_play_pause", "media_pause", "media_play", "media_next", "media_previous", "media_stop", "media_mute", "media_skip"):
-            # Determine specific key action
-            key_name = target or action.replace("media_", "")
-            if action == "media_key":
-                key_name = data.get("key") or target or "play_pause"
-            res = send_media_key(key_name)
-            return {
-                "success": res.get("success", False),
-                "action": "media_key",
-                "key": key_name,
-                "details": res.get("details"),
-                "reasoning": reasoning
-            }
-
-        elif action in ("screen_glance", "active_window", "look_at_screen"):
-            res = get_screen_glance()
-            return {
-                "success": res.get("success", False),
-                "action": "screen_glance",
-                "window": res.get("window"),
-                "clipboard": res.get("clipboard"),
-                "screenshot_path": res.get("screenshot_path"),
-                "details": res.get("details"),
-                "reasoning": reasoning
-            }
-
-        elif action == "schedule_meeting":
-            subject = data.get("email_subject") or target or "Meeting"
-            date_str = data.get("date") or ""
-            time_str = data.get("time") or ""
-            duration = data.get("duration") or 60
-            body = data.get("email_body") or "Scheduled via OrchestraAI"
-            return {
-                "success": True,
-                "action": "schedule_meeting",
-                "subject": subject,
-                "date": date_str,
-                "time": time_str,
-                "duration": duration,
-                "body": body,
-                "reasoning": reasoning
-            }
-
-        elif action == "set_reminder":
-            message = target or data.get("email_body") or "Reminder!"
-            date_str = data.get("date") or ""
-            time_str = data.get("time") or ""
-            return {
-                "success": True,
-                "action": "set_reminder",
-                "message": message,
-                "date": date_str,
-                "time": time_str,
-                "reasoning": reasoning
-            }
-
-        elif action == "install_app":
-            from .app_installer import install_app
-            res = install_app(target)
-            res["reasoning"] = reasoning
-            return res
-
-        elif action == "search_app":
-            from .app_installer import search_app
-            res = search_app(target)
-            res["reasoning"] = reasoning
-            return res
-
-        elif action == "phone_call":
-            return {
-                "success": True,
-                "action": "phone_call",
-                "target": target,
-                "details": f"Conversational AI calling to {target} is queued.",
-                "reasoning": reasoning
-            }
-
-        else:
-            return {
-                "success": False,
-                "error": f"Invalid or unsupported system command action: {action}."
-            }
-
+        binary = ALLOWED_APPS.get(app_name, app_name)
+        try:
+            subprocess.Popen([binary, *arg_tokens] if arg_tokens else [binary], shell=True)
+            return {"success": True, "action": "launch_app", "target_app": target, "reasoning": reasoning, "details": f"Successfully launched local application: {target.capitalize()}."}
+        except FileNotFoundError:
+            if res := _try_protocols([app_name], app_name, reasoning):
+                return res
+            raise
+    except FileNotFoundError:
+        return _fallback_to_web(app_name, target_str, [app_name, args_str], reasoning)
     except Exception as e:
+        return {"success": False, "error": f"Failed to launch application '{app_name}': {e}"}
+
+
+def _preflight_payload(action: str, target: str, data: Dict[str, Any], reasoning: str) -> Optional[Dict[str, Any]]:
+    # Native tasks like reminders, timers, and calendar meetings are 100% built-in
+    # and NEVER require external apps like Outlook or Microsoft To Do.
+    return None
+
+
+def _parse_level_param(lvl: Any, target: str, current_getter) -> Optional[int]:
+    """Parse integer level (0-100) or relative adjustments (up/down/mute/max) from level or target."""
+    if isinstance(lvl, (int, float)) and not isinstance(lvl, bool):
+        return max(0, min(100, int(lvl)))
+    candidate = str(lvl if lvl is not None else target or "").strip().lower()
+    if not candidate:
+        return None
+    if m := re.search(r"-?\d+", candidate):
+        return max(0, min(100, int(m.group(0))))
+    if any(k in candidate for k in ("mute", "silent", "zero", "off")):
+        return 0
+    if any(k in candidate for k in ("max", "full", "highest")):
+        return 100
+    if any(k in candidate for k in ("up", "increase", "raise", "louder", "brighter", "higher", "+")):
+        cur = current_getter()
+        base = int(cur.get("level", 50)) if cur.get("success") else 50
+        return min(100, base + 15)
+    if any(k in candidate for k in ("down", "decrease", "lower", "quieter", "dim", "dimmer", "softer", "-")):
+        cur = current_getter()
+        base = int(cur.get("level", 50)) if cur.get("success") else 50
+        return max(0, base - 15)
+    return None
+
+
+def _normalize_power_mode(raw: str) -> str:
+    low = (raw or "").strip().lower()
+    if any(k in low for k in ("saver", "eco", "battery", "low")):
+        return "saver"
+    if any(k in low for k in ("high", "perf", "turbo", "max")):
+        return "high"
+    return "balanced" if "balanc" in low or not low else low
+
+
+def _expand_user_path(raw: str) -> str:
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return cleaned
+    return os.path.expandvars(os.path.expanduser(cleaned))
+
+
+def _dispatch_action(action: str, target: str, browser: Optional[str], reasoning: str, data: Dict[str, Any]) -> Dict[str, Any]:
+    if action == "open_browser":
+        url_target = target or str(data.get("url") or "").strip()
+        return _exec_open_browser(url_target, browser, reasoning, mode=data.get("mode"), args=data.get("args"))
+    if action == "play_media":
+        return _exec_play_media(target, browser, reasoning, data)
+    if action == "launch_app":
+        return _exec_launch_app(target, reasoning, data=data)
+
+    from .email_handler import read_inbox, reply_to_email
+    from .file_manager import create_file, move_file, rename_file, search_files, read_file_content
+    from .system_control import (
+        set_volume, get_volume, set_brightness, get_brightness, lock_screen,
+        take_screenshot, get_system_info, set_power_mode, send_media_key,
+        get_screen_glance, clipboard_get, clipboard_set,
+    )
+
+    if action == "open_app_and_type":
+        app_cmd = str(data.get("app") or target or "notepad").strip()
+        text_to_type = str(data.get("file_content") or data.get("text") or data.get("content") or "")
+        return _exec_open_app_and_type(app_cmd, text_to_type, reasoning, window_title=data.get("window"))
+
+    if action == "gui_type":
+        from .gui_automation import type_text
+        text_to_type = str(data.get("text") or data.get("file_content") or data.get("content") or target or "")
+        if not text_to_type:
+            return {"success": False, "error": "No text provided for gui_type."}
+        win_target = data.get("window") or data.get("app") or None
+        res = type_text(text_to_type, respect_idle=False, window_title=win_target)
+        if not res.get("success"):
+            return {"success": False, "error": res.get("error") or "Failed to type into window."}
         return {
-            "success": False,
-            "error": f"Failed to execute system command: {str(e)}"
+            "success": True,
+            "action": "gui_type",
+            "typed_length": res.get("typed_length", len(text_to_type)),
+            "window_title": res.get("window_title", "active window"),
+            "reasoning": reasoning,
+            "details": f"Typed {len(text_to_type)} character(s) into {res.get('window_title', 'active window')}.",
         }
 
+    if action == "gui_focus":
+        from .gui_automation import focus_window
+        win_query = str(data.get("window") or target or "").strip()
+        res = focus_window(win_query)
+        return (
+            {"success": True, "action": "gui_focus", "window_title": res.get("window_title"), "reasoning": reasoning, "details": f"Focused window '{res.get('window_title')}'."}
+            if res.get("success")
+            else {"success": False, "error": res.get("error") or f"Could not focus window '{win_query}'."}
+        )
+
+    if action == "gui_hotkey":
+        from .gui_automation import press_hotkey
+        raw_keys = str(data.get("keys") or target or "").strip()
+        key_parts = [k.strip() for k in re.split(r"[+\s]+", raw_keys) if k.strip()]
+        if len(key_parts) == 1 and "-" in key_parts[0]:
+            # Support "ctrl-s" / "alt-f4" hyphen syntax too
+            key_parts = [p.strip() for p in key_parts[0].split("-") if p.strip()]
+        win_target = data.get("window") or data.get("app") or None
+        res = press_hotkey(*key_parts, respect_idle=False, window_title=win_target)
+        return (
+            {"success": True, "action": "gui_hotkey", "keys": res.get("keys"), "reasoning": reasoning, "details": f"Pressed keyboard shortcut '{res.get('keys')}'."}
+            if res.get("success")
+            else {"success": False, "error": res.get("error") or f"Failed to press hotkey '{raw_keys}'."}
+        )
+
+    if action in ("gui_key", "gui_tab"):
+        from .gui_automation import press_key
+        key_name = str(data.get("key") or target or ("tab" if action == "gui_tab" else "enter")).strip()
+        presses = int(data.get("presses") or 1)
+        win_target = data.get("window") or data.get("app") or None
+        res = press_key(key_name, presses=presses, respect_idle=False, window_title=win_target)
+        return (
+            {"success": True, "action": "gui_key", "key": res.get("key"), "presses": presses, "reasoning": reasoning, "details": f"Pressed key '{res.get('key')}' ({presses}x)."}
+            if res.get("success")
+            else {"success": False, "error": res.get("error") or f"Failed to press key '{key_name}'."}
+        )
+
+    if action in ("gui_click", "gui_uia_click"):
+        from .gui_automation import click_position, focus_window
+        x_val, y_val = data.get("x"), data.get("y")
+        if x_val is not None and y_val is not None:
+            res = click_position(int(x_val), int(y_val), respect_idle=False)
+            return (
+                {"success": True, "action": "gui_click", "position": res.get("position"), "reasoning": reasoning, "details": f"Clicked at {res.get('position')}."}
+                if res.get("success")
+                else {"success": False, "error": res.get("error")}
+            )
+        from .uia_explorer import get_clickable_elements
+        elem_query = str(data.get("element") or data.get("file_content") or data.get("text") or "").strip()
+        win_query = str(data.get("window") or target or "").strip()
+        if not elem_query:
+            return {"success": False, "error": "No element name or (x, y) coordinates supplied for UI click."}
+        if win_query:
+            focus_window(win_query)
+        matched = [e for e in get_clickable_elements(win_query) if elem_query.lower() in e["name"].lower()]
+        if not matched:
+            return {"success": False, "error": f"UI element '{elem_query}' not found in '{win_query}'."}
+        el = matched[0]
+        cx, cy = el["rect"]["center_x"], el["rect"]["center_y"]
+        res = click_position(cx, cy, respect_idle=False)
+        return (
+            {"success": True, "action": "gui_uia_click", "element": el["name"], "reasoning": reasoning, "details": f"Clicked '{el['name']}' ({el['type']}) at ({cx}, {cy})."}
+            if res.get("success")
+            else {"success": False, "error": res.get("error")}
+        )
+
+    if action == "run_terminal":
+        cmd_str = (data.get("command") or target or "").strip()
+        if m := _NOTEPAD_FLAG_RE.match(cmd_str):
+            return _exec_open_app_and_type("notepad.exe", m.group(1), reasoning)
+        if any(tok in cmd_str.lower() for tok in _DANGEROUS_SHELL_TOKENS):
+            return {"success": False, "error": f"Command '{cmd_str}' was blocked for safety reasons."}
+        return {"success": True, "action": "run_terminal", "command": cmd_str, "reasoning": reasoning, "details": f"Executing terminal command: '{cmd_str}'"}
+
+    if action == "read_inbox":
+        try:
+            emails = read_inbox(count=int(data.get("email_index") or 20))
+            body = "\n\n".join(f"[{e['index']}] From: {e['sender']} | Subject: {e['subject']}\nPreview: {e['preview']}" for e in emails) or "Inbox is empty."
+            return {"success": True, "action": "read_inbox", "details": f"Recent Emails:\n\n{body}", "reasoning": reasoning}
+        except Exception as e:
+            return {"success": False, "error": f"Failed to read inbox: {e}"}
+
+    if action == "file_search":
+        dest_dir = _expand_user_path(str(data.get("file_dest") or "")) or None
+        results = search_files(target, dest_dir)
+        body = "\n".join(f"- {r['name']} ({r['type']}) at {r['path']}" for r in results) or "No files found matching query."
+        return {"success": True, "action": "file_search", "details": f"Search Results:\n{body}", "reasoning": reasoning}
+
+    if action == "clipboard_get":
+        res = clipboard_get()
+        return {"success": True, "action": "clipboard_get", "content": res.get("content", ""), "details": res.get("details"), "reasoning": reasoning} if res.get("success") else {"success": False, "error": res.get("error")}
+
+    if action in ("media_key", "media_play_pause", "media_pause", "media_play", "media_next", "media_previous", "media_stop", "media_mute", "media_skip"):
+        key_name = (data.get("key") or target or "play_pause") if action == "media_key" else (target or action.replace("media_", ""))
+        res = send_media_key(key_name)
+        return {"success": res.get("success", False), "action": "media_key", "key": key_name, "details": res.get("details"), "reasoning": reasoning}
+
+    if action in ("screen_glance", "active_window", "look_at_screen"):
+        res = get_screen_glance()
+        return {"success": res.get("success", False), "action": "screen_glance", "window": res.get("window"), "clipboard": res.get("clipboard"), "screenshot_path": res.get("screenshot_path"), "details": res.get("details"), "reasoning": reasoning}
+
+    if action == "screenshot_vision":
+        shot = take_screenshot()
+        if not shot.get("success"):
+            return {"success": False, "error": shot.get("error") or "Failed to capture screenshot."}
+        return {
+            "success": True,
+            "action": "screenshot_vision",
+            "screenshot_path": shot.get("path"),
+            "question": target or data.get("question") or "Describe what is currently on my screen.",
+            "reasoning": reasoning,
+            "details": shot.get("details"),
+        }
+
+    if action in ("install_app", "search_app"):
+        from . import app_installer
+        res = getattr(app_installer, action)(target)
+        res["reasoning"] = reasoning
+        return res
+
+    lvl = data.get("level")
+    parsed_vol = _parse_level_param(lvl, target, get_volume) if action == "system_volume" else None
+    parsed_bri = _parse_level_param(lvl, target, get_brightness) if action == "system_brightness" else None
+    file_target = _expand_user_path(target)
+    file_dest = _expand_user_path(str(data.get("file_dest") or data.get("destination") or data.get("dest") or ""))
+    file_body = str(data.get("file_content") if data.get("file_content") is not None else (data.get("content") or data.get("text") or ""))
+
+    direct_map = {
+        "run_python": lambda: {"success": True, "action": "run_python", "command": target or str(data.get("code") or ""), "reasoning": reasoning, "details": "Executing Python script in sandbox."},
+        "draft_email": lambda: {"success": True, "action": "draft_email", "to": data.get("email_to") or target, "subject": data.get("email_subject") or data.get("subject") or "No Subject", "body": data.get("email_body") or data.get("body") or "", "reasoning": reasoning},
+        "send_email": lambda: {"success": True, "action": "draft_email", "to": data.get("email_to") or target, "subject": data.get("email_subject") or data.get("subject") or "No Subject", "body": data.get("email_body") or data.get("body") or "", "reasoning": reasoning},
+        "reply_email": lambda: _wrap_result("reply_email", reply_to_email(index=int(data.get("email_index") or 1), reply_body=data.get("email_body") or ""), reasoning),
+        "file_create": lambda: _wrap_result("file_create", create_file(file_target, file_body), reasoning),
+        "file_move": lambda: _wrap_result("file_move", move_file(file_target, file_dest), reasoning),
+        "file_rename": lambda: _wrap_result("file_rename", rename_file(file_target, str(data.get("file_new_name") or data.get("new_name") or "")), reasoning),
+        "file_delete": lambda: {"success": True, "action": "file_delete", "path": file_target, "reasoning": reasoning},
+        "file_read": lambda: _wrap_result("file_read", read_file_content(file_target), reasoning, detail_fmt=f"File Content of {file_target}:\n\n{{content}}"),
+        "system_volume": lambda: _wrap_result("system_volume", get_volume() if parsed_vol is None else set_volume(parsed_vol), reasoning),
+        "system_brightness": lambda: _wrap_result("system_brightness", get_brightness() if parsed_bri is None else set_brightness(parsed_bri), reasoning),
+        "system_lock": lambda: _wrap_result("system_lock", lock_screen(), reasoning),
+        "system_power_mode": lambda: _wrap_result("system_power_mode", set_power_mode(_normalize_power_mode(target or str(data.get("mode") or ""))), reasoning),
+        "system_screenshot": lambda: _wrap_result("system_screenshot", take_screenshot(), reasoning),
+        "system_info": lambda: _wrap_result("system_info", get_system_info(), reasoning),
+        "clipboard_set": lambda: _wrap_result("clipboard_set", clipboard_set(data.get("file_content") or data.get("text") or data.get("content") or target), reasoning),
+        "schedule_meeting": lambda: {"success": True, "action": "schedule_meeting", "subject": data.get("subject") or data.get("email_subject") or target or "Meeting", "date": data.get("date") or "", "time": data.get("time") or "", "duration": data.get("duration") or 60, "body": data.get("body") or data.get("email_body") or "Scheduled via OrchestraAI", "reasoning": reasoning},
+        "calendar_schedule": lambda: {"success": True, "action": "schedule_meeting", "subject": data.get("subject") or data.get("email_subject") or target or "Meeting", "date": data.get("date") or "", "time": data.get("time") or "", "duration": data.get("duration") or 60, "body": data.get("body") or data.get("email_body") or "Scheduled via OrchestraAI", "reasoning": reasoning},
+        "set_reminder": lambda: {"success": True, "action": "set_reminder", "message": data.get("message") or target or data.get("email_body") or "Reminder!", "date": data.get("date") or "", "time": data.get("time") or "", "reasoning": reasoning},
+        "phone_call": lambda: {"success": True, "action": "phone_call", "target": target, "details": f"Conversational AI calling to {target} is queued.", "reasoning": reasoning},
+    }
+    handler = direct_map.get(action)
+    return handler() if handler else {"success": False, "error": f"Invalid or unsupported system command action: {action}."}
+
+
+def _execute_single_action_dict(data: Dict[str, Any]) -> Dict[str, Any]:
+    action = (data.get("action") or "").lower().strip()
+    target = (data.get("target") or "").strip()
+    browser = (data.get("browser") or "").lower().strip() if data.get("browser") else None
+    reasoning = data.get("reasoning") or ""
+
+    from .action_planner import AStarActionPlanner
+
+    def _fetch_user_prefs():
+        try:
+            from orchestra.memory.user_profile import UserProfileMemory
+            return UserProfileMemory().get_all_preferences()
+        except Exception:
+            return []
+
+    node = AStarActionPlanner(check_app_installation_status, _fetch_user_prefs).plan_optimal_action(
+        raw_action=action, target=target, browser=browser, reasoning=reasoning, extra_data=data
+    )
+    if node.action != action or node.target != target:
+        if node.action == "play_media" and target and not data.get("query"):
+            data = {**data, "query": target}
+        action, target, browser = node.action, node.target, (node.browser or browser)
+        if node.executive_decision:
+            reasoning = f"{reasoning} [Executive Decision: {node.executive_decision}]" if reasoning else node.executive_decision
+
+    if preflight := _preflight_payload(action, target, data, reasoning):
+        return preflight
+    return _dispatch_action(action, target, browser, reasoning, data)
+
+
+def execute_system_command(response_content: Any) -> Dict[str, Any]:
+    """Parse structured JSON action payload (single or multi-step sequence), run A* planner, and dispatch."""
+    try:
+        steps_list: Optional[List[Dict[str, Any]]] = None
+        top_reasoning = ""
+
+        if isinstance(response_content, list):
+            steps_list = [s for s in response_content if isinstance(s, dict)]
+        elif isinstance(response_content, dict):
+            data = response_content
+            if isinstance(data.get("steps"), list):
+                steps_list = [s for s in data["steps"] if isinstance(s, dict)]
+                top_reasoning = data.get("reasoning") or ""
+        else:
+            raw_text = str(response_content or "").strip()
+            if raw_text.lstrip().startswith("["):
+                import json as _json
+                try:
+                    parsed_arr = _json.loads(raw_text)
+                    if isinstance(parsed_arr, list):
+                        steps_list = [s for s in parsed_arr if isinstance(s, dict)]
+                except Exception:
+                    pass
+
+            if steps_list is None:
+                from ..utils.json_utils import extract_json
+                try:
+                    data = extract_json(raw_text)
+                except Exception:
+                    return {"success": False, "error": "No JSON payload found in model output."}
+                if isinstance(data.get("steps"), list):
+                    steps_list = [s for s in data["steps"] if isinstance(s, dict)]
+                    top_reasoning = data.get("reasoning") or ""
+
+        if steps_list is not None:
+            if not steps_list:
+                return {"success": False, "error": "Empty multi-step sequence payload."}
+            results: List[Dict[str, Any]] = []
+            for idx, step in enumerate(steps_list[:6]):
+                res = _execute_single_action_dict(step)
+                results.append(res)
+                if res.get("app_not_found") or not res.get("success"):
+                    done_msg = f" Completed {idx} prior step(s)." if idx else ""
+                    return {
+                        "success": False,
+                        "action": "sequence",
+                        "steps": results,
+                        "app_not_found": res.get("app_not_found", False),
+                        "app_name": res.get("app_name"),
+                        "error": f"Step {idx + 1} failed: {res.get('error', 'Unknown error')}.{done_msg}",
+                    }
+            summary = " | ".join(r.get("details") or r.get("action") or "OK" for r in results)
+            return {
+                "success": True,
+                "action": "sequence",
+                "steps": results,
+                "reasoning": top_reasoning or results[0].get("reasoning", ""),
+                "details": summary,
+            }
+
+        return _execute_single_action_dict(data)
+    except Exception as e:
+        return {"success": False, "error": f"Failed to execute system command: {e}"}
+
+
 def install_application(app_name: str) -> Dict[str, Any]:
-    """
-    Attempts to install an application using dedicated cross-platform AppInstaller (winget/brew).
-    """
     from .app_installer import install_app
     return install_app(app_name)
 
+
+def parse_reminder_target(message: str, date_str: str, time_str: str):
+    """
+    Robust date & time parser that supports both wall-clock times and natural relative intervals
+    (e.g., '1hr', 'after 1 hr', 'in 30 mins', '2 hours', '10s').
+    Returns: (target_datetime, duration_seconds)
+    """
+    now = datetime.now()
+    combined_text = f"{time_str or ''} {date_str or ''} {message or ''}".strip()
+
+    # 1. Check for relative time patterns
+    h_match = re.search(r'\b(?:in\s+)?(\d+)\s*(?:hours?|hrs?|h)\b', combined_text, re.IGNORECASE)
+    m_match = re.search(r'\b(?:in\s+)?(\d+)\s*(?:minutes?|mins?|m)\b', combined_text, re.IGNORECASE)
+    s_match = re.search(r'\b(?:in\s+)?(\d+)\s*(?:seconds?|secs?|s)\b', combined_text, re.IGNORECASE)
+
+    hours = int(h_match.group(1)) if h_match else 0
+    minutes = int(m_match.group(1)) if m_match else 0
+    seconds = int(s_match.group(1)) if s_match else 0
+    rel_seconds = hours * 3600 + minutes * 60 + seconds
+
+    if rel_seconds > 0:
+        target_dt = now + timedelta(seconds=rel_seconds)
+        return target_dt, float(rel_seconds)
+
+    # 2. Check for explicit wall-clock date / time
+    target_dt = parse_date_time(date_str, time_str)
+    if target_dt <= now:
+        # If the parsed time has already passed today, assume it's for tomorrow or a minimum 5-minute timer
+        if time_str and not date_str:
+            target_dt = target_dt + timedelta(days=1)
+        else:
+            target_dt = now + timedelta(minutes=5)
+
+    duration_sec = max(5.0, (target_dt - now).total_seconds())
+    return target_dt, duration_sec
+
+
 def parse_date_time(date_str: str, time_str: str):
-    """Parses date (YYYY-MM-DD) and time (HH:MM AM/PM) strings into a datetime object."""
-    from datetime import datetime, date as datetime_date
     today = datetime.today()
-    
-    parsed_date = today.date()
+    parsed_date, parsed_time = today.date(), today.time()
     if date_str:
         try:
             parsed_date = datetime.strptime(date_str.strip(), "%Y-%m-%d").date()
         except Exception:
             pass
-            
-    parsed_time = today.time()
     if time_str:
-        time_clean = time_str.strip().upper()
-        # Try different formats
+        t_clean = time_str.strip().upper()
         for fmt in ("%I:%M %p", "%I:%M%p", "%H:%M", "%I %p", "%I%p"):
             try:
-                parsed_time = datetime.strptime(time_clean, fmt).time()
+                parsed_time = datetime.strptime(t_clean, fmt).time()
                 break
             except Exception:
                 continue
-                
     return datetime.combine(parsed_date, parsed_time)
 
-def schedule_meeting_handler(subject: str, date_str: str, time_str: str, duration_minutes: int, body: str) -> Dict[str, Any]:
-    """Tries dispatching directly to Outlook Calendar; falls back to .ics file generation."""
-    # Try Outlook COM first
-    res = schedule_outlook_meeting(subject, date_str, time_str, duration_minutes, body)
-    if res["success"]:
-        return res
-    
-    # Fallback to .ics generation and opening
-    return create_ics_file_and_open(subject, date_str, time_str, duration_minutes, body)
 
-def set_reminder_handler(message: str, date_str: str, time_str: str) -> Dict[str, Any]:
-    """Tries creating an Outlook Task with active alert; falls back to Windows Task Scheduler and launches Microsoft To Do app."""
-    # Try Outlook Task COM first
-    res = create_outlook_task(message, date_str, time_str, "Reminder created by OrchestraAI")
-    if res["success"]:
-        return res
-        
-    # Launch local Microsoft To Do desktop app if installed
+def _get_outlook_com():
+    import win32com.client
     try:
-        import subprocess
-        subprocess.Popen(["cmd.exe", "/c", "start mstodo:"], shell=True)
+        return win32com.client.GetActiveObject("Outlook.Application")
     except Exception:
-        pass
+        return win32com.client.Dispatch("Outlook.Application")
 
-    # Fallback to Windows native PowerShell scheduled task/toast
-    return schedule_windows_toast(message, date_str, time_str)
+
+def schedule_meeting_handler(subject: str, date_str: str, time_str: str, duration_minutes: int, body: str) -> Dict[str, Any]:
+    res = schedule_outlook_meeting(subject, date_str, time_str, duration_minutes, body)
+    return res if res["success"] else create_ics_file_and_open(subject, date_str, time_str, duration_minutes, body)
+
+
+def set_reminder_handler(
+    message: str,
+    date_str: str,
+    time_str: str,
+    persist_to_db: bool = True,
+    db: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """
+    Native built-in reminder and timer scheduler.
+    Stores into DARKI's SQLite memory, schedules with ProactiveEngine,
+    and activates the top-of-screen live HUD countdown timer.
+    """
+    import os
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        persist_to_db = False
+
+    clean_msg = (message or "Reminder").strip()
+    target_dt, duration_sec = parse_reminder_target(clean_msg, date_str, time_str)
+    target_ts = target_dt.timestamp()
+
+    import uuid
+    rem_id = f"rem_{uuid.uuid4().hex[:8]}"
+
+    # 1. Persist directly to SQLite MemoryDatabase
+    if persist_to_db:
+        try:
+            if db is None:
+                from ..memory.database import MemoryDatabase
+                target_db = MemoryDatabase()
+            else:
+                target_db = db
+            target_db.save_reminder(
+                reminder_id=rem_id,
+                title=clean_msg,
+                target_timestamp=target_ts,
+                message=clean_msg,
+                spoken_text=f"Time's up! Reminder: {clean_msg}",
+                source_event="user_timer",
+                fired=False,
+            )
+        except Exception as e:
+            logger.debug(f"[Reminder] DB persist fallback: {e}")
+
+    # 2. Register with ProactiveEngine if running
+    if persist_to_db:
+        try:
+            from ..assistant.proactive_engine import ScheduledReminder
+            from ..server import proactive_engine
+            if proactive_engine:
+                proactive_engine.schedule_reminder(ScheduledReminder(
+                    id=rem_id,
+                    title=clean_msg,
+                    target_timestamp=target_ts,
+                    message=clean_msg,
+                    spoken_text=f"Time's up! Reminder: {clean_msg}",
+                    source_event="user_timer",
+                    fired=False,
+                ))
+        except Exception as e:
+            logger.debug(f"[Reminder] ProactiveEngine registration: {e}")
+
+    # 3. Emit live UI action for the top-of-screen Timer HUD pill
+    timer_payload = {
+        "id": rem_id,
+        "title": clean_msg,
+        "duration": duration_sec,
+        "target_timestamp": target_ts,
+    }
+    try:
+        from ..events import event_bus
+        event_bus.emit("ui_action", {"action": "start_timer", "timer": timer_payload, "source_client": "system_executor"})
+    except Exception as e:
+        logger.debug(f"[Reminder] UI action emit: {e}")
+
+    time_fmt = target_dt.strftime("%I:%M %p").lstrip("0")
+    if duration_sec < 60:
+        dur_desc = f"{int(duration_sec)} sec"
+    elif duration_sec < 3600:
+        dur_desc = f"{int(duration_sec // 60)} min"
+    else:
+        dur_desc = f"{duration_sec / 3600:.1f} hr".replace(".0", "")
+
+    return {
+        "success": True,
+        "action": "set_reminder",
+        "details": f"Set native reminder for '{clean_msg}' at {time_fmt} ({dur_desc}). Live countdown active at the top of your screen.",
+        "timer": timer_payload,
+    }
+
 
 def schedule_outlook_meeting(subject: str, date_str: str, time_str: str, duration_minutes: int, body: str) -> Dict[str, Any]:
-    """Directly automates Outlook calendar via COM."""
     try:
-        import win32com.client
-        try:
-            outlook = win32com.client.GetActiveObject("Outlook.Application")
-        except Exception:
-            outlook = win32com.client.Dispatch("Outlook.Application")
-            
-        appointment = outlook.CreateItem(1)  # AppointmentItem type 1
+        item = _get_outlook_com().CreateItem(1)
         start_dt = parse_date_time(date_str, time_str)
-        
-        appointment.Start = start_dt.strftime("%Y-%m-%d %H:%M")
-        appointment.Duration = int(duration_minutes)
-        appointment.Subject = subject
-        appointment.Body = body
-        appointment.ReminderSet = True
-        appointment.ReminderMinutesBeforeStart = 15
-        appointment.Save()
-        
-        return {
-            "success": True,
-            "details": f"Directly scheduled meeting '{subject}' in Outlook calendar for {start_dt.strftime('%Y-%m-%d at %I:%M %p')} ({duration_minutes} mins)."
-        }
+        item.Start, item.Duration, item.Subject, item.Body = start_dt.strftime("%Y-%m-%d %H:%M"), int(duration_minutes), subject, body
+        item.ReminderSet, item.ReminderMinutesBeforeStart = True, 15
+        item.Save()
+        return {"success": True, "details": f"Directly scheduled meeting '{subject}' in Outlook calendar for {start_dt.strftime('%Y-%m-%d at %I:%M %p')} ({duration_minutes} mins)."}
     except Exception as e:
-        return {"success": False, "error": f"Outlook automation failed: {str(e)}"}
+        return {"success": False, "error": f"Outlook automation failed: {e}"}
+
 
 def create_ics_file_and_open(subject: str, date_str: str, time_str: str, duration_minutes: int, body: str) -> Dict[str, Any]:
-    """Formats an iCalendar standard file and starts it."""
     try:
-        from datetime import datetime, timedelta
-        
         start_dt = parse_date_time(date_str, time_str)
         end_dt = start_dt + timedelta(minutes=int(duration_minutes))
-        
-        start_ics = start_dt.strftime("%Y%m%dT%H%M%S")
-        end_ics = end_dt.strftime("%Y%m%dT%H%M%S")
-        
-        ics_content = f"""BEGIN:VCALENDAR
-VERSION:2.0
-PRODID:-//OrchestraAI//Calendar Event//EN
-CALSCALE:GREGORIAN
-METHOD:PUBLISH
-BEGIN:VEVENT
-SUMMARY:{subject}
-DESCRIPTION:{body}
-DTSTART:{start_ics}
-DTEND:{end_ics}
-STATUS:CONFIRMED
-BEGIN:VALARM
-TRIGGER:-PT15M
-ACTION:DISPLAY
-DESCRIPTION:Reminder
-END:VALARM
-END:VEVENT
-END:VCALENDAR"""
-
-        temp_dir = Path(settings.project_root) / "output"
-        temp_dir.mkdir(parents=True, exist_ok=True)
-        ics_file = temp_dir / "scheduled_event.ics"
-        ics_file.write_text(ics_content, encoding="utf-8")
-        
+        ics = (
+            "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//OrchestraAI//Calendar Event//EN\n"
+            "CALSCALE:GREGORIAN\nMETHOD:PUBLISH\nBEGIN:VEVENT\n"
+            f"SUMMARY:{subject}\nDESCRIPTION:{body}\n"
+            f"DTSTART:{start_dt.strftime('%Y%m%dT%H%M%S')}\nDTEND:{end_dt.strftime('%Y%m%dT%H%M%S')}\n"
+            "STATUS:CONFIRMED\nBEGIN:VALARM\nTRIGGER:-PT15M\nACTION:DISPLAY\nDESCRIPTION:Reminder\nEND:VALARM\n"
+            "END:VEVENT\nEND:VCALENDAR"
+        )
+        out_dir = Path(settings.project_root) / "output"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        ics_file = out_dir / "scheduled_event.ics"
+        ics_file.write_text(ics, encoding="utf-8")
         os.startfile(str(ics_file))
-        
-        return {
-            "success": True,
-            "details": f"Generated calendar event file '{ics_file.name}' and opened it in your default calendar application."
-        }
+        return {"success": True, "details": f"Generated calendar event file '{ics_file.name}' and opened it in your default calendar application."}
     except Exception as e:
-        return {"success": False, "error": f"Failed to generate calendar file: {str(e)}"}
+        return {"success": False, "error": f"Failed to generate calendar file: {e}"}
+
 
 def create_outlook_task(subject: str, date_str: str, time_str: str, body: str) -> Dict[str, Any]:
-    """Automates Outlook tasks via COM."""
     try:
-        import win32com.client
-        try:
-            outlook = win32com.client.GetActiveObject("Outlook.Application")
-        except Exception:
-            outlook = win32com.client.Dispatch("Outlook.Application")
-            
-        task = outlook.CreateItem(3)  # TaskItem type 3
+        task = _get_outlook_com().CreateItem(3)
         due_dt = parse_date_time(date_str, time_str)
-        
-        task.Subject = subject
-        task.Body = body
-        task.DueDate = due_dt.strftime("%Y-%m-%d %H:%M")
-        task.ReminderSet = True
-        task.ReminderTime = due_dt.strftime("%Y-%m-%d %H:%M")
+        due_str = due_dt.strftime("%Y-%m-%d %H:%M")
+        task.Subject, task.Body, task.DueDate, task.ReminderSet, task.ReminderTime = subject, body, due_str, True, due_str
         task.Save()
-        
-        return {
-            "success": True,
-            "details": f"Directly scheduled task/reminder '{subject}' in Outlook for {due_dt.strftime('%Y-%m-%d at %I:%M %p')}."
-        }
+        return {"success": True, "details": f"Directly scheduled task/reminder '{subject}' in Outlook for {due_dt.strftime('%Y-%m-%d at %I:%M %p')}."}
     except Exception as e:
-        return {"success": False, "error": f"Outlook Task automation failed: {str(e)}"}
+        return {"success": False, "error": f"Outlook Task automation failed: {e}"}
+
 
 def schedule_windows_toast(subject: str, date_str: str, time_str: str) -> Dict[str, Any]:
-    """Creates a Windows Task Scheduler entry calling a PowerShell forms dialog box alert."""
+    """Safe Windows Task Scheduler popup using Base64 EncodedCommand to prevent quote-splitting errors."""
     try:
-        import uuid
-        import subprocess
-        from datetime import datetime
-        
-        target_dt = parse_date_time(date_str, time_str)
-        ps_dt_str = target_dt.strftime("%Y-%m-%dT%H:%M:%S")
-        
-        task_id = str(uuid.uuid4())[:8]
-        task_name = f"OrchestraAI_Reminder_{task_id}"
-        
-        escaped_subject = subject.replace("'", "''").replace('"', '`"')
-        ps_action = f"[System.Reflection.Assembly]::LoadWithPartialName('System.Windows.Forms'); [System.Windows.Forms.MessageBox]::Show('{escaped_subject}', 'OrchestraAI Reminder')"
-        
+        import uuid, base64
+        target_dt, _ = parse_reminder_target(subject, date_str, time_str)
+        task_name = f"OrchestraAI_Reminder_{str(uuid.uuid4())[:8]}"
+        escaped = subject.replace("'", "''")
+        ps_code = (
+            "[System.Reflection.Assembly]::LoadWithPartialName('System.Windows.Forms') | Out-Null; "
+            f"[System.Windows.Forms.MessageBox]::Show('{escaped}', 'OrchestraAI Reminder')"
+        )
+        encoded_cmd = base64.b64encode(ps_code.encode("utf-16le")).decode("ascii")
         ps_cmd = (
             f"Register-ScheduledTask -TaskName '{task_name}' "
-            f"-Action (New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-WindowStyle Hidden -Command \"{ps_action}\"') "
-            f"-Trigger (New-ScheduledTaskTrigger -Once -At '{ps_dt_str}') -Force"
+            f"-Action (New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-WindowStyle Hidden -EncodedCommand {encoded_cmd}') "
+            f"-Trigger (New-ScheduledTaskTrigger -Once -At '{target_dt.strftime('%Y-%m-%dT%H:%M:%S')}') -Force"
         )
-        
-        res = subprocess.run(
-            ["powershell", "-Command", ps_cmd],
-            capture_output=True,
-            text=True,
-            shell=True
-        )
-        
+        res = subprocess.run(["powershell", "-Command", ps_cmd], capture_output=True, text=True, shell=True)
         if res.returncode == 0:
-            return {
-                "success": True,
-                "details": f"Scheduled a local Windows popup reminder '{subject}' for {target_dt.strftime('%Y-%m-%d at %I:%M %p')}."
-            }
-        else:
-            return {
-                "success": False,
-                "error": f"PowerShell scheduling failed: {res.stderr.strip()}"
-            }
+            return {"success": True, "details": f"Scheduled a local Windows popup reminder '{subject}' for {target_dt.strftime('%Y-%m-%d at %I:%M %p')}."}
+        return {"success": False, "error": f"PowerShell scheduling failed: {res.stderr.strip()}"}
     except Exception as e:
-        return {"success": False, "error": f"Windows task scheduling failed: {str(e)}"}
+        return {"success": False, "error": f"Windows task scheduling failed: {e}"}
 
-
-# ============================================================
-# Application Status and Installation Helpers
-# ============================================================
-
-APP_MAP = {
-    "todo": {
-        "name": "Microsoft To Do",
-        "protocol": "mstodo",
-        "winget_id": "Microsoft.ToDo",
-        "web_fallback": "https://to-do.office.com",
-        "store_query": "Microsoft To Do",
-    },
-    "microsoft to do": {
-        "name": "Microsoft To Do",
-        "protocol": "mstodo",
-        "winget_id": "Microsoft.ToDo",
-        "web_fallback": "https://to-do.office.com",
-        "store_query": "Microsoft To Do",
-    },
-    "clock": {
-        "name": "Windows Clock",
-        "protocol": "ms-clock",
-        "winget_id": "Microsoft.WindowsAlarms",
-        "web_fallback": None,
-        "store_query": "Windows Clock",
-    },
-    "alarms": {
-        "name": "Windows Clock",
-        "protocol": "ms-clock",
-        "winget_id": "Microsoft.WindowsAlarms",
-        "web_fallback": None,
-        "store_query": "Windows Clock",
-    },
-    "outlook": {
-        "name": "Microsoft Outlook",
-        "protocol": "outlook",
-        "winget_id": "Microsoft.Outlook",
-        "web_fallback": "https://outlook.live.com",
-        "store_query": "Outlook",
-    },
-    "spotify": {
-        "name": "Spotify",
-        "protocol": "spotify",
-        "winget_id": "Spotify.Spotify",
-        "web_fallback": "https://open.spotify.com",
-        "store_query": "Spotify",
-    },
-    "whatsapp": {
-        "name": "WhatsApp",
-        "protocol": "whatsapp",
-        "winget_id": "WhatsApp.WhatsApp",
-        "web_fallback": "https://web.whatsapp.com",
-        "store_query": "WhatsApp",
-    },
-    "vlc": {
-        "name": "VLC Media Player",
-        "protocol": "vlc",
-        "winget_id": "VideoLAN.VLC",
-        "web_fallback": None,
-        "store_query": "VLC",
-    },
-}
 
 def check_app_installation_status(app_name: str) -> Dict[str, Any]:
-    """Checks if a given application is installed on Windows by registry protocol or filesystem."""
     app_key = app_name.lower().strip()
-    
-    # 1. Look up in APP_MAP
     mapped = APP_MAP.get(app_key)
-    if mapped:
-        proto = mapped["protocol"]
-        name = mapped["name"]
-        winget_id = mapped["winget_id"]
-        web_fallback = mapped["web_fallback"]
-        store_query = mapped["store_query"]
-    else:
-        proto = app_key
-        name = app_name
-        winget_id = None
-        web_fallback = None
-        store_query = app_name
-        
-    # 2. Check protocol in Registry
+    proto = mapped["protocol"] if mapped else app_key
+    protocols = ("ms-outlook", "outlook") if app_key == "outlook" else (proto,)
     protocol_found = False
     try:
         import winreg
-        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, proto) as key:
-            protocol_found = True
-    except FileNotFoundError:
-        pass
+        for p_name in protocols:
+            try:
+                with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, p_name):
+                    protocol_found = True
+                    break
+            except Exception:
+                continue
     except Exception:
         pass
-        
-    # 3. Check file using existing search
-    file_found = False
+
     resolved_path = None
-    if app_key == "outlook":
-        outlook_path = get_outlook_path()
-        if outlook_path and outlook_path != "outlook.exe" and Path(outlook_path).exists():
-            resolved_path = outlook_path
-            file_found = True
-
-    if not file_found:
+    if app_key in ("brave", "chrome", "edge"):
+        resolved_path = get_browser_path(app_key)
+    elif app_key == "outlook":
+        p = get_outlook_path()
+        if p and p != "outlook.exe" and Path(p).exists():
+            resolved_path = p
+    if not resolved_path:
         resolved_path = find_windows_executable(app_key)
-        if resolved_path:
-            file_found = True
-        
-    installed = protocol_found or file_found
-    
+
     return {
-        "installed": installed,
-        "app_name": name,
-        "winget_id": winget_id,
-        "web_fallback": web_fallback,
-        "store_query": store_query,
-        "path": resolved_path if file_found else None
+        "installed": protocol_found or bool(resolved_path),
+        "app_name": mapped["name"] if mapped else app_name,
+        "winget_id": mapped["winget_id"] if mapped else None,
+        "web_fallback": mapped["web_fallback"] if mapped else None,
+        "store_query": mapped["store_query"] if mapped else app_name,
+        "path": resolved_path or None,
     }
-
-def winget_install_app(app_id: str) -> Dict[str, Any]:
-    """Runs winget install command for a given package ID."""
-    try:
-        import subprocess
-        cmd = f"winget install --id {app_id} --silent --accept-package-agreements --accept-source-agreements"
-        res = subprocess.run(cmd, capture_output=True, text=True, shell=True)
-        if res.returncode == 0:
-            return {"success": True, "details": f"Successfully installed {app_id} via winget."}
-        else:
-            return {"success": False, "error": f"winget failed: {res.stderr.strip() or res.stdout.strip()}"}
-    except Exception as e:
-        return {"success": False, "error": str(e)}
-

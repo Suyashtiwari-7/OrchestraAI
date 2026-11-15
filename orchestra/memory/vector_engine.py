@@ -5,11 +5,11 @@ Provides fast, zero-dependency semantic vector embeddings and cosine similarity 
 using numpy and character/subword n-gram hashing for local-first cognitive retrieval.
 """
 
-import re
-import math
-import zlib
 import logging
-from typing import List, Dict, Any, Tuple, Optional
+import re
+import zlib
+from typing import Any, Dict, List, Tuple
+
 import numpy as np
 
 logger = logging.getLogger("orchestra.memory.vector_engine")

@@ -10,7 +10,6 @@ from orchestra.config import (
     ProviderName,
     MODELS,
     ROUTING_TABLE,
-    RouteConfig,
 )
 
 

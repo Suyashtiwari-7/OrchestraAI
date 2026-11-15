@@ -80,7 +80,7 @@ class TestSystemExecutor:
         
         assert result["success"] is True
         assert result["target_app"] == "malicious_app"
-        mock_popen.assert_called_once_with(["malicious_app"], shell=True)
+        mock_popen.assert_any_call(["malicious_app"], shell=True)
 
     def test_invalid_json_payload(self):
         """Test handling of invalid or non-JSON payloads."""

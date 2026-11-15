@@ -8,11 +8,11 @@ Real-time defense against:
 - Distinguishes FIDO2/U2F security keys from attack keyboards
 """
 
+import logging
 import re
 import time
-import logging
-from typing import Dict, Any, List, Optional
 from collections import deque
+from typing import Any, Dict, Optional
 
 logger = logging.getLogger("orchestra.security.badusb")
 

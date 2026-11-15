@@ -1,11 +1,7 @@
 """
 OrchestraAI — Unified Security Manager (Autonomous EDR & IR Coordinator)
 ========================================================================
-Coordinates all endpoint security defenses:
-- NetworkGuard (ARP Spoofing, WiFi BSSID integrity, Network Kill-Switch)
-- BadUSBGuard (Keystroke velocity, DuckScript pattern detection, FIDO2 keys)
-- IntruderGuard (Remote RDP sessions, rogue processes, automated Kick-Out)
-- Event Dispatcher & Voice Alert trigger
+Coordinates NetworkGuard, BadUSBGuard, and IntruderGuard with alert cooldowns.
 """
 
 import time
@@ -44,8 +40,9 @@ class SecurityIncident:
 class SecurityManager:
     """Central orchestrator for DARKI's autonomous EDR & Incident Response subsystem."""
 
-    # Audit interval in seconds (runs lightweight checks on idle)
     AUDIT_INTERVAL = 10.0
+    ALERT_COOLDOWN = 120.0
+    MAX_INCIDENTS = 200
 
     def __init__(
         self,
@@ -62,6 +59,7 @@ class SecurityManager:
         self._running = False
         self._thread: Optional[threading.Thread] = None
         self._incidents: List[SecurityIncident] = []
+        self._last_alert_times: Dict[str, float] = {}
         self._lock = threading.Lock()
 
     def start(self):
@@ -81,83 +79,102 @@ class SecurityManager:
             self._thread = None
         logger.info("[*] Security Manager stopped.")
 
+    def _record_threat(
+        self,
+        dedup_key: str,
+        title: str,
+        threat_level: ThreatLevel,
+        description: str,
+        source_guard: str,
+        action_taken: str,
+        spoken_alert: Optional[str],
+        cooldown: Optional[float] = None,
+    ):
+        now = time.time()
+        cd = self.ALERT_COOLDOWN if cooldown is None else cooldown
+        with self._lock:
+            if cd > 0 and (now - self._last_alert_times.get(dedup_key, 0.0)) < cd:
+                return
+            self._last_alert_times[dedup_key] = now
+            incident = SecurityIncident(
+                title=title,
+                threat_level=threat_level,
+                description=description,
+                source_guard=source_guard,
+                action_taken=action_taken,
+            )
+            self._incidents.append(incident)
+            if len(self._incidents) > self.MAX_INCIDENTS:
+                del self._incidents[:-self.MAX_INCIDENTS]
+
+        logger.critical(f"[SECURITY INCIDENT] [{incident.threat_level.value}] {incident.title}: {incident.description}")
+        for cb, arg, label in ((self.on_incident, incident, "Incident"), (self.on_voice_alert, spoken_alert, "Voice alert")):
+            if cb and arg:
+                try:
+                    cb(arg)
+                except Exception as e:
+                    logger.error(f"[Security] {label} callback error: {e}")
+
     def _monitor_loop(self):
-        """Background loop: checks network ARP anomalies and active remote sessions."""
+        """Background loop: checks ARP anomalies, active RDP sessions, and suspicious processes."""
         while self._running:
             try:
-                # 1. Check for ARP Poisoning / MITM anomalies
-                arp_threats = self.network.check_arp_anomalies()
-                for threat in arp_threats:
-                    incident = SecurityIncident(
-                        title="ARP Cache Poisoning Detected (MITM Attack)",
-                        threat_level=ThreatLevel.HIGH,
-                        description=threat["description"],
-                        source_guard="NetworkGuard",
-                        action_taken="warn_user",
+                for threat in self.network.check_arp_anomalies():
+                    self._record_threat(
+                        f"arp:{threat['mac']}",
+                        "ARP Cache Poisoning Detected (MITM Attack)",
+                        ThreatLevel.HIGH,
+                        threat["description"],
+                        "NetworkGuard",
+                        "warn_user",
+                        "Security Warning: Active ARP Poisoning attack detected on local network!",
                     )
-                    self._dispatch_incident(incident, spoken_alert="Security Warning: Active ARP Poisoning attack detected on local network!")
-
-                # 2. Check for unauthorized remote sessions (RDP/SSH)
-                sessions = self.intruder.scan_active_sessions()
-                for sess in sessions:
+                for sess in self.intruder.scan_active_sessions():
                     if sess.get("suspicious"):
-                        incident = SecurityIncident(
-                            title="Unauthorized Remote Session Detected",
-                            threat_level=ThreatLevel.CRITICAL,
-                            description=sess["description"],
-                            source_guard="IntruderGuard",
-                            action_taken="containment_ready",
+                        self._record_threat(
+                            f"rdp:{sess['session_id']}",
+                            "Unauthorized Remote Session Detected",
+                            ThreatLevel.CRITICAL,
+                            sess["description"],
+                            "IntruderGuard",
+                            "containment_ready",
+                            "Security Alert: Active remote desktop session detected!",
                         )
-                        self._dispatch_incident(incident, spoken_alert="Security Alert: Active remote desktop session detected!")
-
-                # 3. Check for known malicious hacking binaries
-                proc_threats = self.intruder.scan_suspicious_processes()
-                for p_threat in proc_threats:
-                    incident = SecurityIncident(
-                        title=f"Malicious Binary Detected: {p_threat['name']}",
-                        threat_level=ThreatLevel.CRITICAL,
-                        description=p_threat["description"],
-                        source_guard="IntruderGuard",
-                        action_taken="kill_ready",
+                for p_threat in self.intruder.scan_suspicious_processes():
+                    self._record_threat(
+                        f"proc:{p_threat.get('pid')}:{p_threat['name']}",
+                        f"Malicious Binary Detected: {p_threat['name']}",
+                        ThreatLevel.CRITICAL,
+                        p_threat["description"],
+                        "IntruderGuard",
+                        "kill_ready",
+                        f"Critical Security Alert: Suspicious attack tool {p_threat['name']} detected!",
                     )
-                    self._dispatch_incident(incident, spoken_alert=f"Critical Security Alert: Suspicious attack tool {p_threat['name']} detected!")
-
             except Exception as e:
                 logger.error(f"[Security] Monitor loop tick error: {e}")
 
             time.sleep(self.AUDIT_INTERVAL)
 
     def _dispatch_incident(self, incident: SecurityIncident, spoken_alert: Optional[str] = None):
-        """Log incident and notify callbacks/voice."""
-        with self._lock:
-            self._incidents.append(incident)
-
-        logger.critical(f"[SECURITY INCIDENT] [{incident.threat_level.value}] {incident.title}: {incident.description}")
-
-        if self.on_incident:
-            try:
-                self.on_incident(incident)
-            except Exception as e:
-                logger.error(f"[Security] Incident callback error: {e}")
-
-        if spoken_alert and self.on_voice_alert:
-            try:
-                self.on_voice_alert(spoken_alert)
-            except Exception as e:
-                logger.error(f"[Security] Voice alert callback error: {e}")
+        """Compatibility helper for direct incident dispatch."""
+        self._record_threat(
+            f"direct:{incident.source_guard}:{incident.title}",
+            incident.title,
+            incident.threat_level,
+            incident.description,
+            incident.source_guard,
+            incident.action_taken,
+            spoken_alert,
+            cooldown=0,
+        )
 
     def run_full_audit(self) -> Dict[str, Any]:
-        """
-        Execute an on-demand comprehensive security audit of the endpoint.
-        Returns full diagnostic report.
-        """
+        """Execute an on-demand comprehensive security audit of the endpoint."""
         wifi_info = self.network.get_current_wifi()
         arp_threats = self.network.check_arp_anomalies()
         sessions = self.intruder.scan_active_sessions()
         proc_threats = self.intruder.scan_suspicious_processes()
-
         has_threats = bool(arp_threats or sessions or proc_threats)
-
         return {
             "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
             "status": "THREATS_DETECTED" if has_threats else "SECURE",
@@ -173,23 +190,20 @@ class SecurityManager:
         }
 
     def handle_keystroke(self, char: str) -> Dict[str, Any]:
-        """
-        Feed typed character into BadUSB analysis engine.
-        If an attack is detected, dispatches incident and locks workstation.
-        """
+        """Feed typed character into BadUSB analysis engine and lock on attack."""
         result = self.badusb.record_keystroke(char)
         if result.get("is_attack"):
-            incident = SecurityIncident(
-                title=f"BadUSB Hardware Attack Detected ({result.get('type')})",
-                threat_level=ThreatLevel.CRITICAL,
-                description=result.get("description", "BadUSB keystroke injection detected."),
-                source_guard="BadUSBGuard",
-                action_taken="lock_workstation",
-            )
-            # Neutralize: immediately lock the workstation
             self.intruder.lock_workstation()
-            self._dispatch_incident(incident, spoken_alert="BadUSB Attack Detected! Workstation locked.")
-
+            self._record_threat(
+                f"badusb:{result.get('type')}",
+                f"BadUSB Hardware Attack Detected ({result.get('type')})",
+                ThreatLevel.CRITICAL,
+                result.get("description", "BadUSB keystroke injection detected."),
+                "BadUSBGuard",
+                "lock_workstation",
+                "BadUSB Attack Detected! Workstation locked.",
+                cooldown=0,
+            )
         return result
 
     def get_incidents(self) -> List[Dict[str, Any]]:

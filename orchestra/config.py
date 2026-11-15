@@ -53,6 +53,7 @@ class ProviderName(Enum):
     GROQ = "groq"
     OLLAMA = "ollama"
     GEMINI = "gemini"       # Kept solely for image generation (Imagen 3)
+    OPENROUTER = "openrouter"
 
 
 # ============================================
@@ -67,6 +68,7 @@ class ModelConfig:
     max_tokens: int = 4096
     temperature: float = 0.7
     supports_images: bool = False
+    supports_vision: bool = False
 
 
 # ============================================
@@ -104,6 +106,14 @@ MODELS = {
         max_tokens=4096,
         temperature=0.6,
     ),
+    "groq-vision": ModelConfig(
+        provider=ProviderName.GROQ,
+        model_id="meta-llama/llama-4-scout-17b-16e-instruct",
+        display_name="Llama 4 Scout Vision (Groq)",
+        max_tokens=4096,
+        temperature=0.5,
+        supports_vision=True,
+    ),
 
     # --- Local Ollama (100% offline fallback) ---
     "local-llama": ModelConfig(
@@ -121,6 +131,7 @@ MODELS = {
         display_name="Gemini 3.5 Flash",
         max_tokens=4096,
         temperature=0.7,
+        supports_vision=True,
     ),
     "gemini-pro": ModelConfig(
         provider=ProviderName.GEMINI,
@@ -128,12 +139,30 @@ MODELS = {
         display_name="Gemini 3.6 Flash",
         max_tokens=4096,
         temperature=0.7,
+        supports_vision=True,
     ),
     "gemini-imagen": ModelConfig(
         provider=ProviderName.GEMINI,
         model_id="imagen-3.0-generate-002",
         display_name="Imagen 3",
         supports_images=True,
+    ),
+
+    # --- OpenRouter (Unrestricted & Vision Free Router fallback) ---
+    "openrouter-hermes": ModelConfig(
+        provider=ProviderName.OPENROUTER,
+        model_id=os.getenv("OPENROUTER_MODEL", "openrouter/free") or "openrouter/free",
+        display_name="OpenRouter Free (Hermes / Auto)",
+        max_tokens=4096,
+        temperature=0.8,
+    ),
+    "openrouter-vision": ModelConfig(
+        provider=ProviderName.OPENROUTER,
+        model_id="nvidia/nemotron-3.5-super-vl:free",
+        display_name="Nemotron 3.5 Super VL (OpenRouter)",
+        max_tokens=4096,
+        temperature=0.5,
+        supports_vision=True,
     ),
 }
 
@@ -212,6 +241,7 @@ class APIKeys:
     nvidia_nim: Optional[str] = None
     groq: Optional[str] = None
     gemini: Optional[str] = None     # Kept solely for image generation
+    openrouter: Optional[str] = None
     ollama_host: Optional[str] = None
     ollama_model: Optional[str] = None
 
@@ -222,6 +252,7 @@ class APIKeys:
             nvidia_nim=os.getenv("NVIDIA_NIM_API_KEY"),
             groq=os.getenv("GROQ_API_KEY"),
             gemini=os.getenv("GEMINI_API_KEY"),
+            openrouter=os.getenv("OPENROUTER_API_KEY"),
             ollama_host=os.getenv("OLLAMA_HOST", "http://localhost:11434"),
             ollama_model=os.getenv("OLLAMA_MODEL", "llama3.2"),
         )
@@ -232,6 +263,7 @@ class APIKeys:
             ProviderName.NVIDIA_NIM: self.nvidia_nim,
             ProviderName.GROQ: self.groq,
             ProviderName.GEMINI: self.gemini,
+            ProviderName.OPENROUTER: self.openrouter,
             ProviderName.OLLAMA: self.ollama_host,
         }
         return key_map.get(provider)
@@ -242,6 +274,7 @@ class APIKeys:
             ProviderName.NVIDIA_NIM: bool(self.nvidia_nim and self.nvidia_nim != "your_nvidia_nim_api_key_here"),
             ProviderName.GROQ: bool(self.groq and self.groq != "your_groq_api_key_here"),
             ProviderName.GEMINI: bool(self.gemini and self.gemini != "your_gemini_api_key_here"),
+            ProviderName.OPENROUTER: bool(self.openrouter and not self.openrouter.startswith("your_openrouter")),
             ProviderName.OLLAMA: bool(self.ollama_host),
         }
 
@@ -249,6 +282,43 @@ class APIKeys:
 # ============================================
 # Application Settings
 # ============================================
+def _parse_json_env(var_name: str, expected_type: type):
+    if raw := os.getenv(var_name):
+        try:
+            import json as _json
+            parsed = _json.loads(raw)
+            if isinstance(parsed, expected_type):
+                return parsed
+        except Exception as e:
+            if expected_type is dict:
+                import logging as _logging
+                _logging.getLogger("orchestra.config").error(f"Error parsing {var_name} JSON: {e}")
+    return expected_type()
+
+
+def write_env_updates(env_path: Path, updates: dict[str, str], sync_os_env: bool = True) -> None:
+    """Safely update specified keys in a .env file while preserving unrelated lines."""
+    if not updates:
+        return
+    lines = env_path.read_text(encoding="utf-8").splitlines(keepends=True) if env_path.exists() else []
+    new_lines, written = [], set()
+    for line in lines:
+        key = next((k for k in updates if line.strip().startswith(f"{k}=")), None)
+        if key:
+            new_lines.append(f"{key}={updates[key]}\n")
+            written.add(key)
+        else:
+            new_lines.append(line)
+    for key, val in updates.items():
+        if key not in written:
+            if new_lines and not new_lines[-1].endswith("\n"):
+                new_lines[-1] += "\n"
+            new_lines.append(f"{key}={val}\n")
+        if sync_os_env:
+            os.environ[key] = val
+    env_path.write_text("".join(new_lines), encoding="utf-8")
+
+
 @dataclass
 class AppSettings:
     """Global application settings."""
@@ -272,17 +342,20 @@ class AppSettings:
     app_name: str = "DARKI"
     app_version: str = "1.0.0"
     app_tagline: str = "Your Personal AI Friend & Work Companion"
+    user_name: str = field(default_factory=lambda: os.getenv("USER_NAME", "Suyash"))
 
     # Voice / TTS Settings
     voice_enabled: bool = field(default_factory=lambda: os.getenv("VOICE_ENABLED", "false").lower() == "true")
     voice_mode: str = field(default_factory=lambda: os.getenv("VOICE_MODE", "offline"))  # "offline" or "online"
     voice_name: Optional[str] = field(default_factory=lambda: os.getenv("VOICE_NAME", "en-US-GuyNeural"))
 
-    # Plugin Settings
-    plugins_dir: Path = field(default_factory=lambda: PROJECT_ROOT / "plugins")
-
-    # Context Awareness Settings
-    context_awareness: bool = True  # Track active window for system prompt injection
+    # Context Awareness & Desktop Startup Settings
+    context_awareness: bool = field(default_factory=lambda: os.getenv("CONTEXT_AWARENESS", "true").lower() == "true")  # Track active window for system prompt injection
+    autostart_enabled: bool = field(default_factory=lambda: os.getenv("AUTOSTART_ENABLED", "true").lower() == "true")
+    ui_sound_effects_enabled: bool = field(default_factory=lambda: os.getenv("UI_SOUND_EFFECTS", "true").lower() == "true")
+    character_tint_enabled: bool = field(default_factory=lambda: os.getenv("CHARACTER_TINT_ENABLED", "false").lower() == "true")
+    wizard_completed: bool = field(default_factory=lambda: os.getenv("WIZARD_COMPLETED", "false").lower() == "true")
+    openrouter_model: str = field(default_factory=lambda: os.getenv("OPENROUTER_MODEL", "openrouter/free") or "openrouter/free")
 
     # SMTP Settings (Optional, for background email fallback)
     smtp_server: Optional[str] = field(default_factory=lambda: os.getenv("SMTP_SERVER"))
@@ -298,85 +371,39 @@ class AppSettings:
     imap_password: Optional[str] = field(default_factory=lambda: os.getenv("IMAP_PASSWORD"))
 
     def get_imap_accounts(self) -> list:
-        """Return list of IMAP account dicts dynamically scanned & configured with passwords."""
-        import json as _json
+        """Return list of active IMAP account dicts with configured passwords."""
         import logging as _logging
         logger = _logging.getLogger("orchestra.config")
 
-        # 1. Retrieve password mappings from env
-        password_map = {}
-
-        # Read from IMAP_PASSWORDS JSON dictionary
-        raw_passwords = os.getenv("IMAP_PASSWORDS")
-        if raw_passwords:
-            try:
-                parsed_passwords = _json.loads(raw_passwords)
-                if isinstance(parsed_passwords, dict):
-                    for email_key, pwd in parsed_passwords.items():
-                        password_map[email_key.lower().strip()] = pwd
-            except Exception as e:
-                logger.error(f"Error parsing IMAP_PASSWORDS JSON: {e}")
-
-        # Read from IMAP_ACCOUNTS JSON list
-        raw_accounts = os.getenv("IMAP_ACCOUNTS")
-        if raw_accounts:
-            try:
-                parsed_accounts = _json.loads(raw_accounts)
-                if isinstance(parsed_accounts, list):
-                    for acc in parsed_accounts:
-                        email_key = acc.get("email", "").lower().strip()
-                        if email_key and acc.get("password"):
-                            password_map[email_key] = acc["password"]
-            except Exception:
-                pass
-
-        # Read from individual env variables if set
+        password_map = {k.lower().strip(): v for k, v in _parse_json_env("IMAP_PASSWORDS", dict).items()}
+        account_overrides: dict[str, dict] = {}
+        for acc in _parse_json_env("IMAP_ACCOUNTS", list):
+            em = acc.get("email", "").lower().strip()
+            if em:
+                account_overrides[em] = acc
+                if acc.get("password"):
+                    password_map[em] = acc["password"]
         if self.imap_email and self.imap_password:
             password_map[self.imap_email.lower().strip()] = self.imap_password
 
-        # 2. Build list of active accounts with configured passwords
         temp_domains = {"daypey.com", "advitize.com", "mailinator.com", "10minutemail.com", "tempmail.com"}
-        
+        host_hints = (
+            (("@outlook.com", "@hotmail.com", "@live.com"), "imap-mail.outlook.com"),
+            (("@yahoo.com",), "imap.mail.yahoo.com"),
+            (("@icloud.com",), "imap.mail.me.com"),
+        )
         accounts = []
         for email, password in password_map.items():
             domain = email.split("@")[-1] if "@" in email else ""
-            if domain in temp_domains:
+            if domain in temp_domains or not password or "YOUR_" in password or "PASSWORD" in password:
                 continue
-
-            if not password or "YOUR_" in password or "PASSWORD" in password:
-                continue
-
-            # Resolve IMAP server and port dynamically based on domain
-            server = "imap.gmail.com"  # Default fallback (covers Gmail and vupune.ac.in Workspace)
-            port = 993
-
-            # Standard email hosts lookup
-            if any(d in email for d in ("@outlook.com", "@hotmail.com", "@live.com")):
-                server = "imap-mail.outlook.com"
-            elif "@yahoo.com" in email:
-                server = "imap.mail.yahoo.com"
-            elif "@icloud.com" in email:
-                server = "imap.mail.me.com"
-
-            # Allow server override if specified in IMAP_ACCOUNTS
-            if raw_accounts:
-                try:
-                    parsed_accounts = _json.loads(raw_accounts)
-                    if isinstance(parsed_accounts, list):
-                        for acc in parsed_accounts:
-                            if acc.get("email", "").lower().strip() == email:
-                                if acc.get("server"):
-                                    server = acc["server"]
-                                if acc.get("port"):
-                                    port = int(acc["port"])
-                except Exception:
-                    pass
-
+            server = next((host for domains, host in host_hints if any(d in email for d in domains)), "imap.gmail.com")
+            ovr = account_overrides.get(email, {})
             accounts.append({
-                "server": server,
-                "port": port,
+                "server": ovr.get("server") or server,
+                "port": int(ovr["port"]) if ovr.get("port") else 993,
                 "email": email,
-                "password": password
+                "password": password,
             })
 
         logger.info(f"Dynamically loaded {len(accounts)} configured email accounts for monitoring.")
@@ -395,3 +422,13 @@ class AppSettings:
 # ============================================
 settings = AppSettings()
 api_keys = APIKeys.from_env()
+
+
+def set_openrouter_model(model_id: str) -> str:
+    """Update active OpenRouter model ID across runtime settings and registry."""
+    cleaned = (model_id or "").strip() or "openrouter/free"
+    settings.openrouter_model = cleaned
+    if "openrouter-hermes" in MODELS:
+        MODELS["openrouter-hermes"].model_id = cleaned
+    os.environ["OPENROUTER_MODEL"] = cleaned
+    return cleaned

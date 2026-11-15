@@ -38,10 +38,12 @@ def main():
         pyinstaller_exe = "pyinstaller" # Fallback to system path
         
     # Build main DARKI app
+    icon_file = root_dir / "orchestra" / "static" / "favicon.ico"
     cmd = [
         str(pyinstaller_exe),
         "--windowed",           # Hides command terminal console window
         "--name=DARKI",         # Name of the output executable folder/file
+        *( [f"--icon={icon_file}"] if icon_file.exists() else [] ),
         "--add-data=orchestra/static;orchestra/static", # Bundle static HTML/CSS/JS frontend
         f"--distpath={root_dir / 'dist'}",
         "--hidden-import=uvicorn.loops",
