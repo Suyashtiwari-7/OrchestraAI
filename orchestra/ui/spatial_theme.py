@@ -9,10 +9,13 @@ Implements Apple visionOS, Arc Browser, and Raycast-inspired visual primitives f
 """
 
 from typing import Any, Dict, Optional
-from PyQt6.QtCore import Qt, QRect, QRectF, QPointF, QTimer, pyqtSignal
+from PyQt6.QtCore import Qt, QRect, QRectF, QPointF, QTimer, pyqtSignal, QSize
 from PyQt6.QtGui import (
+    QBrush,
     QColor,
+    QConicalGradient,
     QFont,
+    QFontMetrics,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -736,16 +739,34 @@ class SpatialIndicator(QWidget):
 
 
 class SpatialKeycapBadge(QWidget):
-    """visionOS keyboard shortcut badge with frosted glass look."""
+    """Smoked crystal keyboard shortcut badge with guaranteed unclipped dynamic geometry."""
 
-    def __init__(self, text: str = "ALT+S", accent_hex: str = "#00F2FE", parent: Optional[QWidget] = None):
+    def __init__(self, text: str = "ALT+SPACE", accent_hex: str = "#FF5B00", parent: Optional[QWidget] = None):
         super().__init__(parent)
         self._text = text
         self._accent = accent_hex
         self._down = False
         self.setFixedHeight(22)
-        self.setMinimumWidth(48)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self._update_geometry()
+
+    def _update_geometry(self):
+        font = spatial_font(8.5, QFont.Weight.Bold)
+        fm = QFontMetrics(font)
+        text_w = fm.horizontalAdvance(self._text)
+        self.setFixedWidth(max(56, text_w + 18))
+        self.updateGeometry()
+
+    def setText(self, text: str):
+        self._text = text
+        self._update_geometry()
+        self.update()
+
+    def sizeHint(self) -> QSize:
+        font = spatial_font(8.5, QFont.Weight.Bold)
+        fm = QFontMetrics(font)
+        text_w = fm.horizontalAdvance(self._text)
+        return QSize(max(56, text_w + 18), 22)
 
     def set_down(self, is_down: bool):
         self._down = is_down
@@ -759,19 +780,273 @@ class SpatialKeycapBadge(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         rect = self.rect().adjusted(1, 1, -1, -1)
         path = QPainterPath()
-        path.addRoundedRect(QRectF(rect), 6.0, 6.0)
+        path.addRoundedRect(QRectF(rect), 5.0, 5.0)
 
         bg = QColor(self._accent if self._down else "#161D2B")
         if self._down:
-            bg.setAlpha(200)
+            bg.setAlpha(220)
+        else:
+            bg.setAlpha(210)
         painter.fillPath(path, bg)
 
-        pen = QPen(QColor(255, 255, 255, 70) if not self._down else QColor(self._accent), 1.0)
-        painter.strokePath(path, pen)
+        # 1.0px hairline rim with top specular line
+        rim = QLinearGradient(QRectF(rect).topLeft(), QRectF(rect).bottomLeft())
+        rim.setColorAt(0.0, QColor(255, 255, 255, 120 if not self._down else 180))
+        rim.setColorAt(1.0, QColor(255, 255, 255, 30 if not self._down else 80))
+        painter.strokePath(path, QPen(rim, 1.0))
 
-        painter.setFont(spatial_font(8, QFont.Weight.Bold))
-        painter.setPen(QColor("#031525" if self._down else "#A2B0C6"))
+        painter.setFont(spatial_font(8.5, QFont.Weight.Bold))
+        painter.setPen(QColor("#031525" if self._down else "#CBD5E1"))
         painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, self._text)
+
+
+# ==============================================================================
+# IRIDESCENT CHROMATIC PRISM & SMOKED CRYSTAL GLASS PRIMITIVES (2026 FLAGSHIP)
+# ==============================================================================
+
+def paint_prism_ring(
+    painter: QPainter,
+    center: QPointF,
+    radius: float,
+    angle: float,
+    is_active: bool = True,
+    icon: Optional[str] = None,
+    is_down: bool = False,
+):
+    """
+    Renders a 60 FPS rotating iridescent chromatic rainbow light dispersion ring
+    inside a dark recessed circular well with smoked crystal depth.
+    """
+    import math
+    cx, cy = center.x(), center.y()
+    r_groove = radius * 0.94
+    r_ring = radius * 0.76
+    r_disc = radius * 0.62
+
+    # 1. Dark recessed circular well / groove
+    groove_path = QPainterPath()
+    groove_path.addEllipse(center, r_groove, r_groove)
+    groove_bg = QRadialGradient(center, r_groove)
+    groove_bg.setColorAt(0.0, QColor(6, 7, 10, 255))
+    groove_bg.setColorAt(0.85, QColor(10, 12, 17, 255))
+    groove_bg.setColorAt(1.0, QColor(18, 22, 30, 255))
+    painter.fillPath(groove_path, groove_bg)
+    painter.strokePath(groove_path, QPen(QColor(255, 255, 255, 22), 1.0))
+
+    if is_active:
+        # 2. Conical Iridescent Rainbow Dispersion Gradient (Cyan, Magenta, Amber, White Flare)
+        grad = QConicalGradient(center, angle)
+        stops = [
+            (0.00, QColor(255, 255, 255, 255)),  # White specular flare
+            (0.06, QColor(255, 235, 160, 245)),  # Golden glint
+            (0.12, QColor(255, 91, 0, 240)),    # Hot hyper orange
+            (0.22, QColor(236, 72, 153, 235)),  # Vivid magenta / pink
+            (0.35, QColor(168, 85, 247, 225)),  # Electric violet
+            (0.48, QColor(59, 130, 246, 230)),  # Royal blue
+            (0.62, QColor(0, 242, 254, 240)),   # Ice cyan
+            (0.75, QColor(16, 185, 129, 230)),  # Emerald dispersion green
+            (0.88, QColor(245, 158, 11, 235)),  # Warm amber
+            (1.00, QColor(255, 255, 255, 255)),  # Back to flare
+        ]
+        for pos, col in stops:
+            grad.setColorAt(pos, col)
+
+        ring_path = QPainterPath()
+        ring_path.addEllipse(center, r_ring, r_ring)
+
+        # Soft chromatic bloom
+        bloom_w = max(2.5, radius * 0.20)
+        bloom_pen = QPen(grad, bloom_w)
+        painter.strokePath(ring_path, bloom_pen)
+
+        # Crisp caustic core line
+        caustic_w = max(1.4, radius * 0.10)
+        caustic_pen = QPen(grad, caustic_w)
+        painter.strokePath(ring_path, caustic_pen)
+
+        # Directional white specular flare hot-spot
+        rad = math.radians(-angle)
+        fx = cx + r_ring * math.cos(rad)
+        fy = cy + r_ring * math.sin(rad)
+        flare_r = max(3.5, radius * 0.24)
+        flare = QRadialGradient(QPointF(fx, fy), flare_r)
+        flare.setColorAt(0.0, QColor(255, 255, 255, 250))
+        flare.setColorAt(0.35, QColor(255, 255, 255, 150))
+        flare.setColorAt(1.0, QColor(255, 255, 255, 0))
+        painter.setBrush(QBrush(flare))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawEllipse(QPointF(fx, fy), flare_r, flare_r)
+
+    # 3. Inner Smoked Crystal Button Disc
+    disc_path = QPainterPath()
+    disc_path.addEllipse(center, r_disc, r_disc)
+    disc_bg = QLinearGradient(QPointF(cx, cy - r_disc), QPointF(cx, cy + r_disc))
+    if is_down:
+        disc_bg.setColorAt(0.0, QColor(20, 24, 34, 255))
+        disc_bg.setColorAt(1.0, QColor(10, 12, 16, 255))
+    else:
+        disc_bg.setColorAt(0.0, QColor(36, 42, 56, 255))
+        disc_bg.setColorAt(1.0, QColor(16, 18, 26, 255))
+    painter.fillPath(disc_path, disc_bg)
+
+    # Top specular highlight arc on inner disc
+    painter.strokePath(disc_path, QPen(QColor(255, 255, 255, 60 if not is_down else 25), 0.9))
+
+    # 4. Center Icon or Glyph
+    if icon:
+        painter.setFont(spatial_font(max(7.5, radius * 0.44), QFont.Weight.Bold))
+        painter.setPen(QColor("#FFFFFF" if not is_down else "#C0C8D6"))
+        icon_rect = QRectF(cx - r_disc, cy - r_disc, r_disc * 2, r_disc * 2)
+        painter.drawText(icon_rect, Qt.AlignmentFlag.AlignCenter, icon)
+
+
+class PrismRingWidget(QWidget):
+    """
+    Reusable 60 FPS Rotating Iridescent Chromatic Prism Light Ring Widget.
+    Renders rotating rainbow dispersion inside a dark recessed circular well.
+    """
+    clicked = pyqtSignal()
+
+    def __init__(
+        self,
+        size: int = 36,
+        icon: Optional[str] = None,
+        is_spinning: bool = True,
+        speed: float = 2.2,
+        parent: Optional[QWidget] = None,
+    ):
+        super().__init__(parent)
+        self._size = size
+        self.setFixedSize(size, size)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._icon = icon
+        self._is_spinning = is_spinning
+        self._speed = speed
+        self._angle = 0.0
+        self._is_active = True
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(16)  # ~60 FPS
+        self._timer.timeout.connect(self._step)
+        if self._is_spinning:
+            self._timer.start()
+
+    def _step(self):
+        self._angle = (self._angle + self._speed) % 360.0
+        self.update()
+
+    def set_active(self, active: bool):
+        self._is_active = active
+        self._speed = 4.5 if active else 1.2
+        self.update()
+
+    def set_icon(self, icon: str):
+        self._icon = icon
+        self.update()
+
+    def set_speed(self, speed: float):
+        self._speed = speed
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = QRectF(self.rect())
+        paint_prism_ring(
+            painter=painter,
+            center=rect.center(),
+            radius=min(rect.width(), rect.height()) / 2.0,
+            angle=self._angle,
+            is_active=self._is_active,
+            icon=self._icon,
+            is_down=self.underMouse() and (self.rect().contains(self.mapFromGlobal(self.cursor().pos()))),
+        )
+
+
+class SmokedCrystalFrame(QFrame):
+    """
+    Smoked Crystal Glass Container:
+    - Layered translucent dark glass (rgba(18, 20, 26, 0.85))
+    - Soft drop shadow depth
+    - 1px top-edge specular highlight (rgba(255, 255, 255, 0.16))
+    - Continuous squircle curvature
+    """
+
+    def __init__(self, radius: float = 16.0, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.radius = radius
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.fill_color: Optional[QColor] = None
+        self.border_color: Optional[QColor] = None
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
+        path = QPainterPath()
+        path.addRoundedRect(rect, self.radius, self.radius)
+
+        # Base smoked crystal glass
+        if self.fill_color:
+            painter.fillPath(path, self.fill_color)
+        else:
+            bg = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+            bg.setColorAt(0.0, QColor(24, 28, 38, 225))
+            bg.setColorAt(1.0, QColor(11, 13, 18, 240))
+            painter.fillPath(path, bg)
+
+        # 1px top specular hairline rim
+        if self.border_color:
+            painter.strokePath(path, QPen(self.border_color, 1.0))
+        else:
+            rim = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+            rim.setColorAt(0.0, QColor(255, 255, 255, 48))
+            rim.setColorAt(0.35, QColor(255, 255, 255, 18))
+            rim.setColorAt(1.0, QColor(255, 255, 255, 8))
+            painter.strokePath(path, QPen(rim, 1.0))
+
+
+def format_markdown_html(raw: str) -> str:
+    """Format markdown text into rich styled HTML with custom styling for code, bold, lists."""
+    import html, re
+    if not raw:
+        return ""
+
+    text = html.escape(raw)
+
+    # Bold: **text**
+    text = re.sub(r'\*\*(.+?)\*\*', r'<strong style="color: #FFFFFF; font-weight: 600;">\1</strong>', text)
+
+    # Italic: *text* (when not a bullet)
+    text = re.sub(r'(?<!\*)\*(?!\s|\*)(.+?)(?<!\s|\*)\*(?!\*)', r'<em style="color: #D4D4D8;">\1</em>', text)
+
+    # Inline code: `code`
+    text = re.sub(
+        r'`([^`]+)`',
+        r'<span style="background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.14); padding: 1px 5px; border-radius: 4px; font-family: Consolas, monospace; font-size: 11px; color: #38BDF8;">\1</span>',
+        text,
+    )
+
+    # Bullets: lines starting with * or -
+    lines = text.split('\n')
+    formatted_lines = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith('* ') or stripped.startswith('- '):
+            item = stripped[2:].strip()
+            formatted_lines.append(f'<div style="margin-left: 10px; margin-top: 2px; margin-bottom: 2px; color: #E2E8F0;">• {item}</div>')
+        else:
+            formatted_lines.append(line)
+
+    text = '<br>'.join(formatted_lines)
+    return f'<div style="line-height: 1.48; font-size: 13px; color: #F4F4F6;">{text}</div>'
 
 
 # ==============================================================================
@@ -845,12 +1120,20 @@ class SpatialCommunicatorFrame(QFrame):
         glow.setColorAt(1.0, QColor(0, 0, 0, 0))
         painter.fillPath(path, glow)
 
+        # 2b. Downward Atmospheric Glow to Ground Bottom Mascot
+        bottom_center = QPointF(rect.center().x(), rect.bottom() - 4.0)
+        bot_glow = QRadialGradient(bottom_center, rect.width() * 0.45)
+        bot_glow.setColorAt(0.0, QColor(255, 91, 0, 26))
+        bot_glow.setColorAt(0.5, QColor(0, 242, 254, 12))
+        bot_glow.setColorAt(1.0, QColor(0, 0, 0, 0))
+        painter.fillPath(path, bot_glow)
+
         # 3. 1.0px Hairline Graphite & Specular Top-Lit Border
         rim = QLinearGradient(rect.topLeft(), rect.bottomLeft())
-        rim.setColorAt(0.0, QColor(255, 255, 255, 42))     # Top specular hairline
-        rim.setColorAt(0.18, QColor(255, 255, 255, 20))
+        rim.setColorAt(0.0, QColor(255, 255, 255, 52))     # Top specular hairline
+        rim.setColorAt(0.18, QColor(255, 255, 255, 22))
         rim.setColorAt(0.70, QColor(255, 255, 255, 12))
-        rim.setColorAt(1.0, QColor(255, 91, 0, 28))        # Subtle orange floor glint
+        rim.setColorAt(1.0, QColor(255, 91, 0, 32))        # Subtle orange floor glint
         rim_pen = QPen(rim, 1.0)
         painter.strokePath(path, rim_pen)
 
@@ -1035,16 +1318,22 @@ class SpatialWaveformPill(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
 
-        # Capsule background
+        # Smoked crystal pill background
         path = QPainterPath()
         path.addRoundedRect(rect, 12.0, 12.0)
-        bg = QColor(255, 91, 0, 24)
+        bg = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+        bg.setColorAt(0.0, QColor(24, 28, 38, 220))
+        bg.setColorAt(1.0, QColor(10, 12, 16, 240))
         painter.fillPath(path, bg)
 
-        border_pen = QPen(QColor(255, 91, 0, 90), 1.0)
-        painter.strokePath(path, border_pen)
+        # 1px top specular hairline
+        rim = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+        rim.setColorAt(0.0, QColor(255, 255, 255, 60))
+        rim.setColorAt(0.5, QColor(255, 91, 0, 70))
+        rim.setColorAt(1.0, QColor(0, 242, 254, 40))
+        painter.strokePath(path, QPen(rim, 1.0))
 
-        # 7 animated vertical bars with Hyper-Orange gradient
+        # 7 animated vertical equalizer bars with dynamic chromatic gradient
         num_bars = 7
         total_w = rect.width() - 14.0
         bar_w = 2.2
@@ -1052,17 +1341,23 @@ class SpatialWaveformPill(QWidget):
         start_x = rect.left() + 7.0
         cy = rect.center().y()
 
-        bar_grad = QLinearGradient(QPointF(0, rect.top()), QPointF(0, rect.bottom()))
-        bar_grad.setColorAt(0.0, QColor(255, 120, 30, 245))
-        bar_grad.setColorAt(1.0, QColor(255, 91, 0, 245))
-        painter.setBrush(bar_grad)
+        bar_colors = [
+            QColor(0, 242, 254),    # Cyan
+            QColor(56, 189, 248),   # Sky
+            QColor(168, 85, 247),   # Violet
+            QColor(236, 72, 153),   # Magenta
+            QColor(255, 91, 0),     # Orange
+            QColor(245, 158, 11),   # Amber
+            QColor(16, 185, 129),   # Emerald
+        ]
         painter.setPen(Qt.PenStyle.NoPen)
 
         for i in range(num_bars):
             wave = (math.sin(self._anim_phase + (i * 0.9)) + 1.0) * 0.5
-            height = 4.0 + (wave * 12.0 * self._rms_level)
+            height = 4.0 + (wave * 13.0 * self._rms_level)
             bx = start_x + (i * (bar_w + spacing))
             by = cy - (height / 2.0)
+            painter.setBrush(bar_colors[i % len(bar_colors)])
             painter.drawRoundedRect(QRectF(bx, by, bar_w, height), 1.0, 1.0)
 
 
@@ -1084,28 +1379,35 @@ class SpatialSendPill(QPushButton):
         path = QPainterPath()
         path.addRoundedRect(rect, 13.0, 13.0)
 
-        # Hyper-Orange Gradient Fill
+        # Smoked Crystal Glass base with Electric Accent glow
         grad = QLinearGradient(rect.topLeft(), rect.bottomRight())
         if self.isDown():
             grad.setColorAt(0.0, QColor(194, 65, 12, 255))
-            grad.setColorAt(1.0, QColor(154, 52, 18, 255))
+            grad.setColorAt(1.0, QColor(140, 45, 10, 255))
         elif self.underMouse():
             grad.setColorAt(0.0, QColor(255, 115, 30, 255))
             grad.setColorAt(1.0, QColor(255, 91, 0, 255))
         else:
-            grad.setColorAt(0.0, QColor(255, 91, 0, 250))
-            grad.setColorAt(1.0, QColor(224, 80, 0, 250))
+            grad.setColorAt(0.0, QColor(255, 95, 10, 245))
+            grad.setColorAt(1.0, QColor(215, 75, 0, 245))
 
         painter.fillPath(path, grad)
 
-        # 1px hairline specular rim
-        rim_color = QColor(255, 255, 255, 140 if not self.underMouse() else 210)
-        painter.strokePath(path, QPen(rim_color, 1.0))
+        # 1px crisp specular top-edge rim
+        rim = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+        rim.setColorAt(0.0, QColor(255, 255, 255, 190 if self.underMouse() else 140))
+        rim.setColorAt(0.4, QColor(255, 255, 255, 60))
+        rim.setColorAt(1.0, QColor(255, 255, 255, 20))
+        painter.strokePath(path, QPen(rim, 1.0))
 
-        # Text
+        # Text with subtle drop shadow
         painter.setFont(self.font())
+        txt = self.text()
+        display_txt = "SEND →" if txt == "SEND" else txt
+        painter.setPen(QColor(0, 0, 0, 90))
+        painter.drawText(rect.translated(0, 1), Qt.AlignmentFlag.AlignCenter, display_txt)
         painter.setPen(QColor("#FFFFFF"))
-        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, self.text())
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, display_txt)
 
 
 class SpatialMiniToggle(QWidget):

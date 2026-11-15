@@ -17,6 +17,7 @@ from PyQt6.QtCore import Qt, QTimer, QRect, QRectF, QPointF
 from PyQt6.QtGui import (
     QBrush,
     QColor,
+    QConicalGradient,
     QImage,
     QMovie,
     QPainter,
@@ -217,19 +218,40 @@ class CharacterStageWidget(QLabel):
             clip_h = max(4, int(self.height() * self._entrance_progress))
             painter.setClipRect(0, (self.height() - clip_h) // 2, self.width(), clip_h)
 
-        # Floating shadow below companion
+        # Floating shadow and Iridescent Prism Grounding Aura below companion
         shadow_y = s + 60
         if self._show_holo_pad:
             self._draw_holo_pad(painter, cx, shadow_y + 4, s)
-        shadow_max_w = int(s * 0.5)
-        shadow_h = int(s * 0.06)
-        scale_factor = 1.0 - (y_offset / 10.0)
-        shadow_w = int(shadow_max_w * (0.8 + 0.2 * scale_factor))
-        shadow_alpha = max(10, min(int(40 * (1.0 - 0.25 * scale_factor)), 80))
 
+        # 1. Rotating Iridescent Chromatic Prism Aura (grounds the companion to the desktop & HUD)
+        aura_rw = s * 0.44
+        aura_rh = s * 0.14
+        aura_grad = QConicalGradient(QPointF(cx, shadow_y + 2), self._hud_angle)
+        for pos, col in [
+            (0.00, QColor(255, 255, 255, 85)),
+            (0.08, QColor(255, 220, 140, 70)),
+            (0.18, QColor(255, 91, 0, 75)),
+            (0.32, QColor(236, 72, 153, 65)),
+            (0.48, QColor(59, 130, 246, 70)),
+            (0.64, QColor(0, 242, 254, 80)),
+            (0.80, QColor(16, 185, 129, 70)),
+            (0.92, QColor(245, 158, 11, 75)),
+            (1.00, QColor(255, 255, 255, 85)),
+        ]:
+            aura_grad.setColorAt(pos, col)
+
+        painter.setBrush(QBrush(QColor(10, 12, 18, 120)))
+        painter.setPen(QPen(aura_grad, 2.0))
+        painter.drawEllipse(QPointF(cx, shadow_y + 2), aura_rw, aura_rh)
+
+        # 2. Soft Ambient Radial Ground Shadow
+        contact_shadow = QRadialGradient(QPointF(cx, shadow_y + 2), aura_rw)
+        contact_shadow.setColorAt(0.0, QColor(0, 0, 0, 160))
+        contact_shadow.setColorAt(0.4, QColor(0, 0, 0, 90))
+        contact_shadow.setColorAt(1.0, QColor(0, 0, 0, 0))
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QBrush(QColor(0, 0, 0, shadow_alpha)))
-        painter.drawEllipse(cx - shadow_w // 2, int(shadow_y), shadow_w, shadow_h)
+        painter.setBrush(QBrush(contact_shadow))
+        painter.drawEllipse(QPointF(cx, shadow_y + 2), aura_rw * 1.08, aura_rh * 1.15)
 
         # Invisible alpha=1 hit-surface so Win32 translucent window captures every click on the companion
         hit_r = s * 0.46

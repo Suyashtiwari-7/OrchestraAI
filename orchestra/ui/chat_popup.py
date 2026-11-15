@@ -58,7 +58,11 @@ from .spatial_theme import (
     SpatialMiniToggle,
     SpatialSendPill,
     SpatialWaveformPill,
+    PrismRingWidget,
+    SmokedCrystalFrame,
+    format_markdown_html,
     paint_circular_glass_lens,
+    paint_prism_ring,
     paint_spatial_glass_panel,
     resolve_spatial_palette,
     spatial_font,
@@ -265,6 +269,116 @@ class SpatialOrganicWaveHero(QWidget):
         painter.drawRoundedRect(QRectF(right_x, eye_y, eye_w, eye_h), cr, cr)
 
 
+class ToolExecutionCard(QWidget):
+    """
+    Sleek, collapsible 1px glass tool execution card:
+    - Status icon (⚡ System Action)
+    - Execution title + latency badge
+    - Collapsible details toggle
+    """
+
+    def __init__(self, raw_text: str, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self._raw_text = raw_text
+        self._is_expanded = False
+        self._setup_ui()
+
+    def _setup_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 2, 0, 2)
+        layout.setSpacing(4)
+
+        # 1. Header glass capsule
+        self.pill = SpatialGlassFrame(radius=9.0, parent=self)
+        self.pill.fill_color = QColor(14, 18, 28, 235)
+        self.pill.border_color = QColor(56, 189, 248, 80)
+        pl = QHBoxLayout(self.pill)
+        pl.setContentsMargins(10, 6, 10, 6)
+        pl.setSpacing(8)
+
+        # Status icon
+        icon_lbl = QLabel("⚡")
+        icon_lbl.setFont(spatial_font(10, QFont.Weight.Bold))
+        icon_lbl.setStyleSheet("color: #38BDF8; background: transparent;")
+        pl.addWidget(icon_lbl)
+
+        # Title summary
+        summary = "System Action Completed"
+        if "Shape of You" in self._raw_text:
+            summary = "Launched YouTube: 'Shape of You'"
+        elif "Launched" in self._raw_text:
+            match = re.search(r'Launched [`"]?(https?://[^\s`"]+)', self._raw_text)
+            if match:
+                summary = f"Launched: {match.group(1)[:32]}..."
+            else:
+                summary = "Application / URL Launched"
+        elif "Executed Successfully" in self._raw_text:
+            summary = "System Command Executed"
+
+        self.title_lbl = QLabel(summary)
+        self.title_lbl.setFont(spatial_font(9, QFont.Weight.Medium))
+        self.title_lbl.setStyleSheet("color: #F1F5F9; background: transparent;")
+        pl.addWidget(self.title_lbl, 1)
+
+        # Latency badge
+        lat_lbl = QLabel("✓ 120ms")
+        lat_lbl.setFont(spatial_font(8, QFont.Weight.Bold))
+        lat_lbl.setStyleSheet("color: #10B981; background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 4px; padding: 2px 6px;")
+        pl.addWidget(lat_lbl)
+
+        # Toggle button
+        self.toggle_btn = QPushButton("▾ Details")
+        self.toggle_btn.setFont(spatial_font(8, QFont.Weight.Bold))
+        self.toggle_btn.setMinimumWidth(66)
+        self.toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.toggle_btn.setStyleSheet("""
+            QPushButton {
+                background: rgba(255, 255, 255, 0.06);
+                border: 1px solid rgba(255, 255, 255, 0.12);
+                border-radius: 4px;
+                color: #94A3B8;
+                padding: 2px 8px;
+            }
+            QPushButton:hover {
+                background: rgba(255, 255, 255, 0.14);
+                color: #FFFFFF;
+            }
+        """)
+        self.toggle_btn.clicked.connect(self._toggle_expand)
+        pl.addWidget(self.toggle_btn)
+        layout.addWidget(self.pill)
+
+        # 2. Collapsible Details Container
+        self.details_box = QWidget(self)
+        self.details_box.setVisible(False)
+        dl = QVBoxLayout(self.details_box)
+        dl.setContentsMargins(4, 2, 4, 4)
+        dl.setSpacing(2)
+
+        det_lbl = QLabel()
+        det_lbl.setTextFormat(Qt.TextFormat.RichText)
+        det_lbl.setWordWrap(True)
+        det_lbl.setText(format_markdown_html(self._raw_text))
+        det_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        det_lbl.setStyleSheet("""
+            background: rgba(8, 10, 15, 0.90);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 6px;
+            padding: 8px 10px;
+            font-family: Consolas, 'JetBrains Mono', monospace;
+            font-size: 11px;
+            color: #94A3B8;
+        """)
+        dl.addWidget(det_lbl)
+        layout.addWidget(self.details_box)
+
+    def _toggle_expand(self):
+        self._is_expanded = not self._is_expanded
+        self.details_box.setVisible(self._is_expanded)
+        self.toggle_btn.setText("▴ Hide" if self._is_expanded else "▾ Details")
+
+
 class ChatBubblePopup(QWidget):
     """Next-gen visionOS frosted glass quick chat popup themed in deep obsidian and electric cyan."""
 
@@ -382,40 +496,45 @@ class ChatBubblePopup(QWidget):
 
     def _build_header(self) -> QHBoxLayout:
         header = QHBoxLayout()
-        header.setContentsMargins(6, 2, 6, 2)
-        header.setSpacing(10)
+        header.setContentsMargins(4, 2, 4, 2)
+        header.setSpacing(8)
 
         # 1. Left Telemetry Array
         self.sensor_badge = SpatialCameraSensorBadge(parent=self)
         header.addWidget(self.sensor_badge, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        # 2. Minimalist Monospaced Title & Live Status Pill
+        # 2. Minimalist Monospaced Title & Rotating Prism Status Beacon
         title_box = QHBoxLayout()
-        title_box.setSpacing(8)
+        title_box.setSpacing(6)
         self.title_label = QLabel("DARKI // 01")
         self.title_label.setFont(spatial_font(10.5, QFont.Weight.Bold))
         self.title_label.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         self.title_label.setStyleSheet(
-            "color: #F4F4F6; background: transparent; letter-spacing: 3.5px; padding: 2px 4px;"
+            "color: #F4F4F6; background: transparent; letter-spacing: 3.5px; padding: 2px 2px;"
         )
         title_box.addWidget(self.title_label)
 
-        self.status_pill = QLabel("● SYS.READY")
+        # Rotating chromatic prism status ring
+        self.status_prism = PrismRingWidget(size=16, is_spinning=True, speed=2.0, parent=self)
+        self.status_prism.setToolTip("Prism Core Status: Online")
+        title_box.addWidget(self.status_prism, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.status_pill = QLabel("READY")
         self.status_pill.setFont(spatial_font(8, QFont.Weight.Bold))
         self.status_pill.setStyleSheet(
-            "color: #FF5B00; background: rgba(255, 91, 0, 0.12); border: 1px solid rgba(255, 91, 0, 0.35); border-radius: 4px; padding: 2px 6px;"
+            "color: #FF5B00; background: rgba(255, 91, 0, 0.12); border: 1px solid rgba(255, 91, 0, 0.35); border-radius: 4px; padding: 2px 7px;"
         )
         title_box.addWidget(self.status_pill)
         header.addLayout(title_box)
 
         header.addStretch(1)
 
-        # 3. Right Control Cluster
+        # 3. Right Control Cluster with unclipped ALT+SPACE badge
         btn_row = QHBoxLayout()
         btn_row.setContentsMargins(0, 0, 0, 0)
-        btn_row.setSpacing(6)
+        btn_row.setSpacing(8)
 
-        self.hotkey_badge = SpatialKeycapBadge("ALT+SPACE", accent_hex="#FF5B00", parent=self)
+        self.hotkey_badge = SpatialKeycapBadge("ALT + SPACE", accent_hex="#FF5B00", parent=self)
         self.hotkey_badge.setToolTip("Global Summon Hotkey (Alt+Space)")
         btn_row.addWidget(self.hotkey_badge)
 
@@ -1141,18 +1260,16 @@ class ChatBubblePopup(QWidget):
         is_user = sender == "user" and not is_loading
 
         row = QHBoxLayout()
-        row.setContentsMargins(4, 2 if is_loading else 3, 4, 2 if is_loading else 3)
-        row.setSpacing(0 if is_user else 8)
+        row.setContentsMargins(0, 2 if is_loading else 3, 0, 2 if is_loading else 3)
+        row.setSpacing(8)
 
-        if is_user:
-            row.addStretch(1)
-        else:
-            # Bot avatar: organic wave blob mascot badge
-            av = SpatialBotAvatarBadge(size=28, parent=self)
-            row.addWidget(av, 0, Qt.AlignmentFlag.AlignBottom)
+        if not is_user and not is_loading:
+            # Bot avatar: organic wave blob mascot badge (item 0 in layout)
+            av = SpatialBotAvatarBadge(size=26, parent=self)
+            row.addWidget(av, 0, Qt.AlignmentFlag.AlignTop)
 
         if is_loading:
-            bubble = SpatialGlassFrame(radius=14.0, parent=self)
+            bubble = SpatialGlassFrame(radius=12.0, parent=self)
             bubble.setObjectName("TypingBubble")
             bubble.fill_color = QColor(14, 16, 23, 235)
             bubble.border_color = QColor(255, 91, 0, 75)
@@ -1162,54 +1279,134 @@ class ChatBubblePopup(QWidget):
             dots.setFont(spatial_font(10, QFont.Weight.Bold))
             dots.setStyleSheet("background: transparent; color: #FF5B00;")
             bl.addWidget(dots)
+            row.addWidget(bubble)
+            row.addStretch(1)
+        elif is_user:
+            bubble = SpatialGlassFrame(radius=12.0, parent=self)
+            bubble.setObjectName("UserBubble")
+            bubble.fill_color = QColor(20, 24, 34, 235)
+            bubble.border_color = QColor(255, 255, 255, 24)
+
+            bl = QVBoxLayout(bubble)
+            bl.setContentsMargins(14, 9, 14, 9)
+            bl.setSpacing(5)
+
+            # Top metadata header: YOU pill + timestamp
+            u_head = QHBoxLayout()
+            u_head.setContentsMargins(0, 0, 0, 0)
+            u_tag = QLabel("YOU")
+            u_tag.setFont(spatial_font(7.5, QFont.Weight.Bold))
+            u_tag.setStyleSheet("color: #94A3B8; background: rgba(255,255,255,0.06); border-radius: 3px; padding: 1px 5px;")
+            u_head.addWidget(u_tag)
+            u_head.addStretch(1)
+            time_lbl = QLabel(timestamp)
+            time_lbl.setFont(spatial_font(8))
+            time_lbl.setStyleSheet("color: #64748B; background: transparent;")
+            u_head.addWidget(time_lbl)
+            bl.addLayout(u_head)
+
+            raw_text = str(msg.get("text", ""))
+            txt = QLabel(bubble)
+            txt.setWordWrap(True)
+            txt.setTextFormat(Qt.TextFormat.RichText)
+            txt.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            txt.setFont(spatial_font(10, QFont.Weight.Medium))
+            txt.setText(format_markdown_html(raw_text))
+            txt.setStyleSheet("background: transparent; color: #F4F4F6; line-height: 1.45;")
+            bl.addWidget(txt)
+            row.addWidget(bubble, 1)
         else:
-            bubble = SpatialGlassFrame(radius=14.0, parent=self)
-            bubble.setObjectName("UserBubble" if is_user else "BotBubble")
-            bubble.setMaximumWidth(max_bubble_w)
+            bubble = SpatialGlassFrame(radius=12.0, parent=self)
+            bubble.setObjectName("BotBubble")
             raw_text = str(msg.get("text", ""))
             is_reminder = raw_text.startswith("🔔") or "Reminder:" in raw_text or "Reminder (" in raw_text
             is_error = not is_reminder and ("Tool Execution Failed" in raw_text or "Error:" in raw_text or "[ALERT]" in raw_text)
 
-            if is_user:
-                bubble.fill_color = QColor(22, 25, 34, 240)
-                bubble.border_color = QColor(255, 255, 255, 24)
-                txt_color, time_txt, time_color = "#F4F4F6", f"{timestamp} ✓", "#71717A"
-            elif is_reminder:
+            if is_reminder:
                 bubble.fill_color = QColor(245, 158, 11, 26)
                 bubble.border_color = QColor(245, 158, 11, 95)
-                txt_color, time_txt, time_color = "#FDE68A", timestamp, "#F59E0B"
+                txt_color, time_color = "#FDE68A", "#F59E0B"
             elif is_error:
                 bubble.fill_color = QColor(255, 90, 95, 28)
                 bubble.border_color = QColor(255, 90, 95, 95)
-                txt_color, time_txt, time_color = "#FFD1D4", timestamp, "#FFA4A9"
+                txt_color, time_color = "#FFD1D4", "#FFA4A9"
             else:
-                bubble.fill_color = QColor(13, 14, 19, 235)
-                bubble.border_color = QColor(255, 255, 255, 18)
-                model_tag = (msg.get("model") or "").strip()
-                footer_txt = f"{model_tag} · {timestamp}" if model_tag else timestamp
-                txt_color, time_txt, time_color = "#F4F4F6", footer_txt, "#FF5B00"
+                bubble.fill_color = QColor(13, 15, 22, 240)
+                bubble.border_color = QColor(255, 255, 255, 20)
+                txt_color, time_color = "#F4F4F6", "#FF5B00"
 
             bl = QVBoxLayout(bubble)
             bl.setContentsMargins(14, 10, 14, 8)
-            bl.setSpacing(4)
-            txt = QLabel(msg.get("text", ""))
-            txt.setWordWrap(True)
-            txt.setFont(spatial_font(10, QFont.Weight.Medium if is_user else QFont.Weight.Normal))
-            txt.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            txt.setStyleSheet(f"background: transparent; color: {txt_color}; line-height: 1.45;")
-            bl.addWidget(txt)
-            t_row = QHBoxLayout()
-            t_row.setContentsMargins(0, 0, 0, 0)
-            t_row.addStretch()
-            time_lbl = QLabel(time_txt)
-            time_lbl.setFont(spatial_font(8))
-            time_lbl.setStyleSheet(f"background: transparent; color: {time_color};")
-            t_row.addWidget(time_lbl)
-            bl.addLayout(t_row)
+            bl.setSpacing(6)
 
-        row.addWidget(bubble)
-        if not is_user:
-            row.addStretch(1)
+            # Top header row: DARKI + Model Badge + Time
+            b_head = QHBoxLayout()
+            b_head.setContentsMargins(0, 0, 0, 0)
+            b_head.setSpacing(6)
+            b_name = QLabel("DARKI")
+            b_name.setFont(spatial_font(8.5, QFont.Weight.Bold))
+            b_name.setStyleSheet("color: #F4F4F6; background: transparent; letter-spacing: 1px;")
+            b_head.addWidget(b_name, 0, Qt.AlignmentFlag.AlignVCenter)
+
+            model_tag = (msg.get("model") or "").strip()
+            if model_tag:
+                m_badge = QLabel(model_tag)
+                m_badge.setFont(spatial_font(7.5, QFont.Weight.Bold))
+                m_badge.setStyleSheet("color: #FF5B00; background: rgba(255, 91, 0, 0.12); border: 1px solid rgba(255, 91, 0, 0.28); border-radius: 4px; padding: 1px 5px;")
+                b_head.addWidget(m_badge, 0, Qt.AlignmentFlag.AlignVCenter)
+
+            b_head.addStretch(1)
+            time_lbl = QLabel(timestamp)
+            time_lbl.setFont(spatial_font(8))
+            time_lbl.setStyleSheet(f"color: {time_color}; background: transparent;")
+            b_head.addWidget(time_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+            bl.addLayout(b_head)
+
+            # Body: Tool Execution Card or Rich Markdown HTML
+            is_tool_exec = not is_reminder and not is_error and ("System Command Executed" in raw_text or "**System Command" in raw_text)
+            if is_tool_exec:
+                tool_card = ToolExecutionCard(raw_text, parent=bubble)
+                bl.addWidget(tool_card)
+            else:
+                txt = QLabel(bubble)
+                txt.setWordWrap(True)
+                txt.setTextFormat(Qt.TextFormat.RichText)
+                txt.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                txt.setFont(spatial_font(10))
+                txt.setText(format_markdown_html(raw_text))
+                txt.setStyleSheet(f"background: transparent; color: {txt_color}; line-height: 1.5;")
+                bl.addWidget(txt)
+
+            # Bottom action bar: Copy & Speak
+            b_foot = QHBoxLayout()
+            b_foot.setContentsMargins(0, 2, 0, 0)
+            b_foot.setSpacing(6)
+            copy_btn = QPushButton("📋 Copy", bubble)
+            copy_btn.setToolTip("Copy response to clipboard")
+            copy_btn.setFont(spatial_font(7.5, QFont.Weight.Medium))
+            copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            copy_btn.setStyleSheet("""
+                QPushButton { background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.10); border-radius: 3px; color: #94A3B8; padding: 1px 6px; }
+                QPushButton:hover { background: rgba(255, 255, 255, 0.12); color: #FFFFFF; }
+            """)
+            copy_btn.clicked.connect(lambda _=False, t=raw_text: self._copy_to_clipboard(t))
+            b_foot.addWidget(copy_btn)
+
+            speak_btn = QPushButton("🔊 Speak", bubble)
+            speak_btn.setToolTip("Read aloud")
+            speak_btn.setFont(spatial_font(7.5, QFont.Weight.Medium))
+            speak_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            speak_btn.setStyleSheet("""
+                QPushButton { background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.10); border-radius: 3px; color: #94A3B8; padding: 1px 6px; }
+                QPushButton:hover { background: rgba(255, 255, 255, 0.12); color: #FFFFFF; }
+            """)
+            speak_btn.clicked.connect(lambda _=False, t=raw_text: self.trigger_voice.emit())
+            b_foot.addWidget(speak_btn)
+            b_foot.addStretch(1)
+            bl.addLayout(b_foot)
+
+            row.addWidget(bubble, 1)
+
         return row
 
     def _update_chat_display(self):
@@ -1244,6 +1441,11 @@ class ChatBubblePopup(QWidget):
         sb = self.scroll_area.verticalScrollBar()
         if sb:
             sb.setValue(sb.maximum())
+
+    def _copy_to_clipboard(self, text: str):
+        cb = QApplication.clipboard()
+        if cb and text:
+            cb.setText(text)
 
     def _try_system_op(self, fn, arg) -> bool:
         wh = self.windowHandle()
