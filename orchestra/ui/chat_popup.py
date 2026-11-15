@@ -124,6 +124,147 @@ class HoldToTalkButton(QPushButton):
         super().mouseReleaseEvent(event)
 
 
+class SpatialOrganicWaveHero(QWidget):
+    """
+    Flagship Living Organic Wave Blob Mascot Centerpiece for DARKI Hero Stage:
+    - Harmonic integer-synced contour waves with live #FF5B00 & chalk resonance
+    - Central floating obsidian core with procedural blinking capsule eyes
+    - Smooth hover lift, click-to-speak voice trigger, and pulse scaling
+    """
+    clicked = pyqtSignal()
+
+    def __init__(self, size: int = 140, accent_hex: str = "#FF5B00", parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._size = size
+        self.setFixedSize(size, size)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._accent = accent_hex
+        self._pulse = 0.0
+        self._anim_phase = 0.0
+        self._blink_counter = 0
+        self._blink_squish = 1.0
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(33)  # ~30 FPS
+        self._timer.timeout.connect(self._step_anim)
+        self._timer.start()
+
+    def set_pulse(self, pulse: float):
+        self._pulse = max(0.0, min(1.0, float(pulse)))
+        self.update()
+
+    def set_accent(self, accent_hex: str):
+        self._accent = accent_hex
+        self.update()
+
+    def set_labels(self, title: str, sub: str):
+        pass  # Compatibility method for hero_lens
+
+    def _step_anim(self):
+        self._anim_phase = (self._anim_phase + (1.0 / 60.0)) % 1.0
+        self._blink_counter = (self._blink_counter + 1) % 110
+        if 40 <= self._blink_counter <= 48:
+            if self._blink_counter <= 44:
+                self._blink_squish = max(0.06, 1.0 - (self._blink_counter - 40) / 4.0)
+            else:
+                self._blink_squish = max(0.06, (self._blink_counter - 44) / 4.0)
+        else:
+            self._blink_squish = 1.0
+        self.update()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    def _create_harmonic_loop(self, cx: float, cy: float, base_r: float, harmonics, phase: float, steps: int = 64) -> QPainterPath:
+        import math
+        path = QPainterPath()
+        points = []
+        base_phase = phase * (2.0 * math.pi)
+        for i in range(steps):
+            theta = (i / steps) * (2.0 * math.pi)
+            r = base_r
+            for freq, amp, p_off, speed_int in harmonics:
+                r += amp * math.sin(freq * theta + p_off + speed_int * base_phase)
+                r += (amp * 0.35) * math.cos((freq + 1) * theta - p_off - (speed_int * 2) * base_phase)
+            points.append(QPointF(cx + r * math.cos(theta), cy + r * math.sin(theta)))
+
+        n = len(points)
+        path.moveTo(points[0])
+        for i in range(n):
+            p0 = points[(i - 1) % n]
+            p1 = points[i]
+            p2 = points[(i + 1) % n]
+            p3 = points[(i + 2) % n]
+            c1x = p1.x() + (p2.x() - p0.x()) / 6.0
+            c1y = p1.y() + (p2.y() - p0.y()) / 6.0
+            c2x = p2.x() - (p3.x() - p1.x()) / 6.0
+            c2y = p2.y() - (p3.y() - p1.y()) / 6.0
+            path.cubicTo(c1x, c1y, c2x, c2y, p2.x(), p2.y())
+        path.closeSubpath()
+        return path
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        cx = self._size / 2.0
+        cy = self._size / 2.0
+        base_r = self._size * 0.28 * (1.0 + self._pulse * 0.12)
+
+        # 1. Outer Atmospheric Radial Glow in Electric Orange
+        glow = QRadialGradient(QPointF(cx, cy), self._size * 0.48)
+        glow.setColorAt(0.0, QColor(255, 91, 0, 48 + int(self._pulse * 40)))
+        glow.setColorAt(0.65, QColor(255, 91, 0, 10))
+        glow.setColorAt(1.0, QColor(0, 0, 0, 0))
+        painter.fillPath(self._create_harmonic_loop(cx, cy, base_r * 1.35, [(2, base_r * 0.08, 0, 1)], self._anim_phase), glow)
+
+        # 2. Resonant Contour Wave Lines
+        contour_specs = [
+            (1.30, 1.2, 140, [(2, base_r * 0.12, 0.4, 1), (3, base_r * 0.08, 1.8, -1)], True),
+            (1.18, 1.3, 190, [(2, base_r * 0.14, 1.2, 1), (3, base_r * 0.09, 0.5, -2)], False),
+            (1.08, 1.4, 230, [(2, base_r * 0.11, 2.2, 1), (4, base_r * 0.06, 0.8, 2)], False),
+        ]
+        for r_mult, pw, a, harm, is_orange in contour_specs:
+            lp = self._create_harmonic_loop(cx, cy, base_r * r_mult, harm, self._anim_phase)
+            col = QColor(255, 91, 0, a) if is_orange else QColor(245, 248, 255, a)
+            pen = QPen(col)
+            pen.setWidthF(pw)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(lp)
+
+        # 3. Obsidian Core Blob
+        blob_harm = [(2, base_r * 0.12, 1.5, 1), (3, base_r * 0.08, 2.8, -1)]
+        bp = self._create_harmonic_loop(cx, cy, base_r * 0.96, blob_harm, self._anim_phase)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(7, 8, 11, 255))
+        painter.drawPath(bp)
+
+        # Hairline Core Rim
+        painter.strokePath(bp, QPen(QColor(255, 91, 0, 190), 1.2))
+
+        # 4. Pure White Blinking Capsule Eyes
+        eye_h = base_r * 0.55 * self._blink_squish
+        eye_w = max(3.0, base_r * 0.22)
+        cr = min(eye_w / 2.0, eye_h / 2.0)
+        spacing = base_r * 0.20
+
+        left_x = cx - spacing / 2.0 - eye_w
+        right_x = cx + spacing / 2.0
+        eye_y = cy - eye_h / 2.0
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(255, 255, 255, 255))
+        painter.drawRoundedRect(QRectF(left_x, eye_y, eye_w, eye_h), cr, cr)
+        painter.drawRoundedRect(QRectF(right_x, eye_y, eye_w, eye_h), cr, cr)
+
+
 class ChatBubblePopup(QWidget):
     """Next-gen visionOS frosted glass quick chat popup themed in deep obsidian and electric cyan."""
 
@@ -215,24 +356,24 @@ class ChatBubblePopup(QWidget):
 
     def _make_amber_gem_btn(self, icon: str, tooltip: str, slot=None) -> QPushButton:
         btn = QPushButton(icon, self)
-        btn.setFixedSize(24, 24)
+        btn.setFixedSize(26, 26)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn.setToolTip(tooltip)
         btn.setFont(spatial_font(9, QFont.Weight.Bold))
         btn.setStyleSheet("""
             QPushButton {
-                background: rgba(245, 158, 11, 0.12);
-                border: 1px solid rgba(245, 158, 11, 0.55);
-                border-radius: 12px;
-                color: #F59E0B;
+                background: rgba(255, 255, 255, 0.04);
+                border: 1px solid rgba(255, 255, 255, 0.08);
+                border-radius: 6px;
+                color: #F4F4F6;
             }
             QPushButton:hover {
-                background: rgba(245, 158, 11, 0.28);
-                border: 1px solid rgba(251, 191, 36, 0.90);
-                color: #FDE68A;
+                background: rgba(255, 91, 0, 0.16);
+                border: 1px solid rgba(255, 91, 0, 0.45);
+                color: #FFFFFF;
             }
             QPushButton:pressed {
-                background: rgba(245, 158, 11, 0.45);
+                background: rgba(255, 91, 0, 0.35);
             }
         """)
         if slot:
@@ -244,107 +385,102 @@ class ChatBubblePopup(QWidget):
         header.setContentsMargins(6, 2, 6, 2)
         header.setSpacing(10)
 
-        # 1. Left Sensor Array (Ambient sensor + camera lens aperture)
+        # 1. Left Telemetry Array
         self.sensor_badge = SpatialCameraSensorBadge(parent=self)
         header.addWidget(self.sensor_badge, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        header.addStretch(1)
-
-        # 2. Glowing Futuristic Centered Logo
-        from PyQt6.QtWidgets import QGraphicsDropShadowEffect
-        self.title_label = QLabel("D Λ R K I")
-        self.title_label.setFont(spatial_font(13, QFont.Weight.Bold))
-        self.title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        # 2. Minimalist Monospaced Title & Live Status Pill
+        title_box = QHBoxLayout()
+        title_box.setSpacing(8)
+        self.title_label = QLabel("DARKI // 01")
+        self.title_label.setFont(spatial_font(10.5, QFont.Weight.Bold))
+        self.title_label.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         self.title_label.setStyleSheet(
-            "color: #E0F2FE; background: transparent; letter-spacing: 3.2px; padding: 2px 8px;"
+            "color: #F4F4F6; background: transparent; letter-spacing: 3.5px; padding: 2px 4px;"
         )
-        shadow = QGraphicsDropShadowEffect(self.title_label)
-        shadow.setColor(QColor(0, 242, 254, 210))
-        shadow.setBlurRadius(16)
-        shadow.setOffset(0, 0)
-        self.title_label.setGraphicsEffect(shadow)
-        header.addWidget(self.title_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        title_box.addWidget(self.title_label)
+
+        self.status_pill = QLabel("● SYS.READY")
+        self.status_pill.setFont(spatial_font(8, QFont.Weight.Bold))
+        self.status_pill.setStyleSheet(
+            "color: #FF5B00; background: rgba(255, 91, 0, 0.12); border: 1px solid rgba(255, 91, 0, 0.35); border-radius: 4px; padding: 2px 6px;"
+        )
+        title_box.addWidget(self.status_pill)
+        header.addLayout(title_box)
 
         header.addStretch(1)
 
         # 3. Right Control Cluster
-        right_box = QVBoxLayout()
-        right_box.setContentsMargins(0, 0, 0, 0)
-        right_box.setSpacing(4)
-        right_box.setAlignment(Qt.AlignmentFlag.AlignRight)
-
         btn_row = QHBoxLayout()
         btn_row.setContentsMargins(0, 0, 0, 0)
         btn_row.setSpacing(6)
 
-        self.settings_btn = self._make_amber_gem_btn("⚙", "Settings (Companion, Voice, Context & API Keys)", slot=self.settings_requested.emit)
-        self.expand_btn = self._make_amber_gem_btn("⤢", "Expand to Full Spatial Workspace (Alt+C)", slot=self._on_expand_clicked)
+        self.hotkey_badge = SpatialKeycapBadge("ALT+SPACE", accent_hex="#FF5B00", parent=self)
+        self.hotkey_badge.setToolTip("Global Summon Hotkey (Alt+Space)")
+        btn_row.addWidget(self.hotkey_badge)
+
+        self.settings_btn = self._make_amber_gem_btn("⚙", "Studio & Settings Console", slot=self.settings_requested.emit)
+        self.expand_btn = self._make_amber_gem_btn("⤢", "Expand Workspace (Alt+C)", slot=self._on_expand_clicked)
         self.power_btn = self._make_amber_gem_btn("⏻", "Power Off / Close", slot=self._on_power_off)
 
         btn_row.addWidget(self.settings_btn)
         btn_row.addWidget(self.expand_btn)
         btn_row.addWidget(self.power_btn)
-        right_box.addLayout(btn_row)
 
-        toggle_row = QHBoxLayout()
-        toggle_row.setContentsMargins(0, 0, 0, 0)
-        toggle_row.addStretch()
         self.mini_toggle = SpatialMiniToggle(checked=True, parent=self)
-        self.mini_toggle.setToolTip("Toggle Voice / Audio Mode")
+        self.mini_toggle.setVisible(False)
         self.switch_pill = self.mini_toggle
-        toggle_row.addWidget(self.mini_toggle)
-        right_box.addLayout(toggle_row)
 
-        header.addLayout(right_box)
+        header.addLayout(btn_row)
         return header
 
     def _build_hero_section(self) -> QWidget:
-        """Photorealistic 3D Circular Glass Lens & Bento Grid Hero (Ref: Images 2, 3, 4)."""
+        """Flagship 2026 Swiss Editorial Hero Section with Living Wave Mascot Orb."""
         hero = QWidget(self.card)
         hero.setObjectName("HeroSection")
         hero.setStyleSheet("background: transparent;")
         layout = QVBoxLayout(hero)
         layout.setContentsMargins(8, 12, 8, 8)
-        layout.setSpacing(12)
+        layout.setSpacing(14)
         layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        # 1. 110px 3D Circular Glass Lens Widget (Ref: Image 4)
+        # 1. 140px Living Organic Wave Blob Mascot Centerpiece
         lens_container = QHBoxLayout()
         lens_container.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.hero_lens = SpatialCircularGlassLens(size=112, accent_hex=SPATIAL_PALETTE["accent"], parent=hero)
-        self.hero_lens.setToolTip("3D Spatial Liquid Core • Click to Speak (Alt+S)")
+        self.hero_lens = SpatialOrganicWaveHero(size=140, accent_hex=SPATIAL_PALETTE["accent"], parent=hero)
+        self.hero_lens.setToolTip("Living Mascot Core • Click to Speak (Alt+S)")
         self.hero_lens.clicked.connect(self.trigger_voice.emit)
         lens_container.addWidget(self.hero_lens)
         layout.addLayout(lens_container)
 
         # 2. Greeting & Subtitle Typography
         text_layout = QVBoxLayout()
-        text_layout.setSpacing(3)
+        text_layout.setSpacing(4)
         text_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.hero_greeting = QLabel("Spatial Intelligence")
-        self.hero_greeting.setFont(spatial_font(15, QFont.Weight.Bold))
+        self.hero_greeting = QLabel("DARKI // AUTONOMOUS AGENT")
+        self.hero_greeting.setFont(spatial_font(13.5, QFont.Weight.Bold))
         self.hero_greeting.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.hero_greeting.setStyleSheet("color: #F0F4FA; background: transparent; letter-spacing: -0.2px;")
+        self.hero_greeting.setStyleSheet("color: #F4F4F6; background: transparent; letter-spacing: 1.5px;")
 
-        self.hero_sub = QLabel("Frosted Glassmorphism · Tap a task or speak freely")
-        self.hero_sub.setFont(spatial_font(9, QFont.Weight.Normal))
+        self.hero_sub = QLabel("Online & Calibrated · Type a prompt or trigger a workflow")
+        self.hero_sub.setFont(spatial_font(9.5, QFont.Weight.Normal))
         self.hero_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.hero_sub.setStyleSheet("color: #8E9EB5; background: transparent;")
+        self.hero_sub.setStyleSheet("color: #8E929E; background: transparent;")
 
         text_layout.addWidget(self.hero_greeting)
         text_layout.addWidget(self.hero_sub)
         layout.addLayout(text_layout)
 
-        # 3. 2x2 Bento Grid of Chamfered Squircle Glass Cards (Images 2 & 3)
+        # 3. 2x2 Clean Action Cards
         bento = QVBoxLayout()
         bento.setSpacing(8)
 
         # Row 1
         r1 = QHBoxLayout()
         r1.setSpacing(8)
-        self.card_timer = SpatialChamferedCard("Focus Timer", "25m Pomodoro", "⏱️", accent_hex="#F59E0B", prompt="Set a 25 minute focus timer", parent=hero)
+        self.card_timer = SpatialChamferedCard("Focus Session", "25m Pomodoro Protocol", "⏱️", accent_hex="#FF5B00", prompt="Set a 25 minute focus timer", parent=hero)
         self.card_timer.clicked.connect(lambda: self._on_quick_task_clicked("Set a 25 minute focus timer"))
-        self.card_vision = SpatialChamferedCard("Screen Vision", "Diagnose active app", "🖥️", accent_hex="#00F2FE", prompt="What is on my screen? Analyze active window.", parent=hero)
+        self.card_vision = SpatialChamferedCard("Screen Vision", "Diagnose Active Application", "🖥️", accent_hex="#10B981", prompt="What is on my screen? Analyze active window.", parent=hero)
         self.card_vision.clicked.connect(lambda: self._on_quick_task_clicked("What is on my screen? Analyze the active window."))
         r1.addWidget(self.card_timer)
         r1.addWidget(self.card_vision)
@@ -353,13 +489,16 @@ class ChatBubblePopup(QWidget):
         # Row 2
         r2 = QHBoxLayout()
         r2.setSpacing(8)
-        self.card_memory = SpatialChamferedCard("Memory & Notes", "Reminders & facts", "🧠", accent_hex="#A855F7", prompt="What reminders and project memory do I have stored?", parent=hero)
-        self.card_memory.clicked.connect(lambda: self._on_quick_task_clicked("What reminders and project memory do I have stored?"))
-        self.card_system = SpatialChamferedCard("System Status", "Hardware & apps", "⚡", accent_hex="#10B981", prompt="System status: check battery, volume, running apps", parent=hero)
+        self.card_system = SpatialChamferedCard("System Telemetry", "Autonomous Diagnostics", "⚡", accent_hex="#38BDF8", prompt="System status: check battery, volume, running apps", parent=hero)
         self.card_system.clicked.connect(lambda: self._on_quick_task_clicked("System status: check battery, volume, running apps"))
-        r2.addWidget(self.card_memory)
+        self.card_memory = SpatialChamferedCard("Memory Vault", "Recall Project Knowledge", "🧠", accent_hex="#A855F7", prompt="What reminders and project memory do I have stored?", parent=hero)
+        self.card_memory.clicked.connect(lambda: self._on_quick_task_clicked("What reminders and project memory do I have stored?"))
         r2.addWidget(self.card_system)
+        r2.addWidget(self.card_memory)
         bento.addLayout(r2)
+
+        layout.addLayout(bento)
+        return hero
 
         layout.addLayout(bento)
         return hero
@@ -578,13 +717,13 @@ class ChatBubblePopup(QWidget):
 
         self.card.set_colors(fill_hex=pal["panel"], border_hex=pal["line_hi"])
         char_name = str(profile.get("name", "DARKI"))
-        self.title_label.setText("D Λ R K I" if char_name.upper() == "DARKI" else char_name)
+        self.title_label.setText(char_name)
         self.title_label.setStyleSheet(
-            "color: #E0F2FE; background: transparent; letter-spacing: 3.2px; padding: 2px 8px;"
+            "color: #F4F4F6; background: transparent; letter-spacing: 3.5px; padding: 2px 4px;"
         )
 
         if hasattr(self, "role_label") and self.role_label:
-            self.role_label.setText(str(profile.get("role_badge", "Spatial Copilot")))
+            self.role_label.setText(str(profile.get("role_badge", "Autonomous Agent")))
 
         if hasattr(self, "title_icon") and self.title_icon:
             if pix := self._resolve_avatar_pixmap(18):
@@ -603,7 +742,7 @@ class ChatBubblePopup(QWidget):
             self.hero_lens.set_labels(char_name, "SPATIAL CORE")
 
         if hasattr(self, "hero_greeting") and self.hero_greeting:
-            self.hero_greeting.setText(f"{char_name} Spatial Copilot")
+            self.hero_greeting.setText("DARKI // AUTONOMOUS AGENT" if char_name.upper() == "DARKI" else f"{char_name} // AGENT")
 
         if hasattr(self, "switch_pill") and self.switch_pill:
             self.switch_pill.setText(f"{profile.get('avatar_emoji', '🎭')} Switch")
@@ -613,8 +752,8 @@ class ChatBubblePopup(QWidget):
             f"QScrollArea {{ background: transparent; border: none; }}"
             f" QScrollBar:vertical {{ background: transparent; width: 3px; margin: 0px; border: none; }}"
             f" QScrollBar::groove:vertical {{ background: transparent; border: none; }}"
-            f" QScrollBar::handle:vertical {{ background: rgba(245, 158, 11, 0.20); border-radius: 1px; min-height: 24px; }}"
-            f" QScrollBar::handle:vertical:hover {{ background: rgba(245, 158, 11, 0.65); }}"
+            f" QScrollBar::handle:vertical {{ background: rgba(255, 91, 0, 0.25); border-radius: 1px; min-height: 24px; }}"
+            f" QScrollBar::handle:vertical:hover {{ background: rgba(255, 91, 0, 0.75); }}"
             " QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }"
             " QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: none; }"
         )
@@ -623,7 +762,7 @@ class ChatBubblePopup(QWidget):
         accent = pal["accent"]
         line_hi = pal["line_hi"]
 
-        self.input_card.set_colors(fill_hex="rgba(12, 16, 24, 0.85)", border_hex="rgba(245, 158, 11, 0.35)")
+        self.input_card.set_colors(fill_hex="rgba(14, 16, 23, 0.92)", border_hex="rgba(255, 255, 255, 0.08)")
         self.input_field.setStyleSheet(
             f"QLineEdit {{ background: transparent; border: none; color: #F0F4FA;"
             f" font-family: {spatial_font_css_stack()}; font-size: 13px; padding: 2px 4px; selection-background-color: rgba(245, 158, 11, 0.4); }}"
@@ -1013,18 +1152,18 @@ class ChatBubblePopup(QWidget):
             row.addWidget(av, 0, Qt.AlignmentFlag.AlignBottom)
 
         if is_loading:
-            bubble = SpatialGlassFrame(radius=16.0, parent=self)
+            bubble = SpatialGlassFrame(radius=14.0, parent=self)
             bubble.setObjectName("TypingBubble")
-            bubble.fill_color = QColor(45, 26, 20, 195)
-            bubble.border_color = QColor(245, 158, 11, 75)
+            bubble.fill_color = QColor(14, 16, 23, 235)
+            bubble.border_color = QColor(255, 91, 0, 75)
             bl = QHBoxLayout(bubble)
             bl.setContentsMargins(14, 8, 14, 8)
             dots = QLabel("●  ●  ●")
             dots.setFont(spatial_font(10, QFont.Weight.Bold))
-            dots.setStyleSheet("background: transparent; color: #F59E0B;")
+            dots.setStyleSheet("background: transparent; color: #FF5B00;")
             bl.addWidget(dots)
         else:
-            bubble = SpatialGlassFrame(radius=16.0, parent=self)
+            bubble = SpatialGlassFrame(radius=14.0, parent=self)
             bubble.setObjectName("UserBubble" if is_user else "BotBubble")
             bubble.setMaximumWidth(max_bubble_w)
             raw_text = str(msg.get("text", ""))
@@ -1032,9 +1171,9 @@ class ChatBubblePopup(QWidget):
             is_error = not is_reminder and ("Tool Execution Failed" in raw_text or "Error:" in raw_text or "[ALERT]" in raw_text)
 
             if is_user:
-                bubble.fill_color = QColor(18, 38, 52, 195)
-                bubble.border_color = QColor(56, 189, 248, 85)
-                txt_color, time_txt, time_color = "#E0F2FE", f"{timestamp} ✓✓", "#38BDF8"
+                bubble.fill_color = QColor(22, 25, 34, 240)
+                bubble.border_color = QColor(255, 255, 255, 24)
+                txt_color, time_txt, time_color = "#F4F4F6", f"{timestamp} ✓", "#71717A"
             elif is_reminder:
                 bubble.fill_color = QColor(245, 158, 11, 26)
                 bubble.border_color = QColor(245, 158, 11, 95)
@@ -1044,11 +1183,11 @@ class ChatBubblePopup(QWidget):
                 bubble.border_color = QColor(255, 90, 95, 95)
                 txt_color, time_txt, time_color = "#FFD1D4", timestamp, "#FFA4A9"
             else:
-                bubble.fill_color = QColor(45, 26, 20, 195)
-                bubble.border_color = QColor(245, 158, 11, 75)
+                bubble.fill_color = QColor(13, 14, 19, 235)
+                bubble.border_color = QColor(255, 255, 255, 18)
                 model_tag = (msg.get("model") or "").strip()
                 footer_txt = f"{model_tag} · {timestamp}" if model_tag else timestamp
-                txt_color, time_txt, time_color = "#F5E8E0", footer_txt, "#D97706"
+                txt_color, time_txt, time_color = "#F4F4F6", footer_txt, "#FF5B00"
 
             bl = QVBoxLayout(bubble)
             bl.setContentsMargins(14, 10, 14, 8)

@@ -22,27 +22,29 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import QFrame, QPushButton, QWidget
 
 SPATIAL_PALETTE: Dict[str, str] = {
-    "bg": "#080A0F",
-    "panel": "rgba(14, 20, 32, 0.22)",
-    "glass": "rgba(18, 26, 42, 0.26)",
-    "ink": "#F0F4FA",
-    "ink_2": "#A2B0C6",
-    "ink_3": "#6C7D93",
-    "ink_muted": "#A2B0C6",
-    "ink_subtle": "#6C7D93",
-    "accent": "#00F2FE",
-    "accent_hi": "#4FACFE",
-    "accent_mid": "#0072FF",
-    "accent_deep": "#0A192F",
-    "accent_ink": "#021B24",
-    "line": "rgba(255, 255, 255, 0.12)",
-    "line_hi": "rgba(255, 255, 255, 0.28)",
-    "line_hot": "rgba(0, 242, 254, 0.65)",
-    "danger": "#FF5A5F",
-    "danger_bg": "rgba(255, 90, 95, 0.18)",
-    "border_specular": "rgba(255, 255, 255, 0.45)",
-    "border_subtle": "rgba(255, 255, 255, 0.16)",
-    "shadow_color": "rgba(0, 0, 0, 0.65)",
+    "bg": "#07080A",
+    "surface": "#0D0E13",
+    "card": "#15171F",
+    "panel": "rgba(14, 16, 23, 0.75)",
+    "glass": "rgba(21, 23, 31, 0.65)",
+    "ink": "#F4F4F6",
+    "ink_2": "#8E929E",
+    "ink_3": "#71717A",
+    "ink_muted": "#8E929E",
+    "ink_subtle": "#71717A",
+    "accent": "#FF5B00",
+    "accent_hi": "#FF7A33",
+    "accent_mid": "#E05000",
+    "accent_deep": "#662400",
+    "accent_ink": "#1A0A02",
+    "line": "rgba(255, 255, 255, 0.08)",
+    "line_hi": "rgba(255, 255, 255, 0.22)",
+    "line_hot": "rgba(255, 91, 0, 0.65)",
+    "danger": "#FF453A",
+    "danger_bg": "rgba(255, 69, 58, 0.18)",
+    "border_specular": "rgba(255, 255, 255, 0.28)",
+    "border_subtle": "rgba(255, 255, 255, 0.08)",
+    "shadow_color": "rgba(0, 0, 0, 0.85)",
 }
 
 
@@ -773,69 +775,26 @@ class SpatialKeycapBadge(QWidget):
 
 
 # ==============================================================================
-# SCULPTED COMMUNICATOR PRIMITIVES (Ref: User Reference Image)
+# ARCHITECTURAL MONOLITH COMMUNICATOR PRIMITIVES (USTA 2026 Swiss Editorial)
 # ==============================================================================
 
-def build_communicator_path(rect: QRectF, r: float = 26.0, nd: float = 14.0, wd: float = 14.0) -> QPainterPath:
+def build_communicator_path(rect: QRectF, r: float = 14.0, nd: float = 0.0, wd: float = 0.0) -> QPainterPath:
     """
-    Construct the iconic sculpted communicator silhouette:
-    - Symmetrical top and bottom recessed central notches
-    - Ergonomic inward waist scoops along left and right flanks
-    - Ultra-smooth anti-aliased fillets at all four shoulders
+    Construct the clean architectural squircle monolith:
+    - 14px continuous curvature rounded corners
+    - Flush rectilinear borders adhering to 1px hairline grid
     """
     path = QPainterPath()
-    w, h = rect.width(), rect.height()
-    x0, y0 = rect.left(), rect.top()
-    x1, y1 = rect.right(), rect.bottom()
-    cx = (x0 + x1) / 2.0
-    half_nw = w * 0.18
-
-    # Start at top edge after top-left fillet
-    path.moveTo(x0 + r, y0)
-
-    # Top edge into recessed notch
-    notch_left = cx - half_nw
-    notch_right = cx + half_nw
-    path.lineTo(notch_left - 10.0, y0)
-    path.cubicTo(notch_left - 2.0, y0, notch_left + 4.0, y0 + nd, notch_left + 16.0, y0 + nd)
-    path.lineTo(notch_right - 16.0, y0 + nd)
-    path.cubicTo(notch_right - 4.0, y0 + nd, notch_right + 2.0, y0, notch_right + 10.0, y0)
-    path.lineTo(x1 - r, y0)
-    path.quadTo(x1, y0, x1, y0 + r)
-
-    # Right edge into ergonomic waist scoop
-    w_top = y0 + h * 0.32
-    w_bot = y0 + h * 0.68
-    w_mid = (w_top + w_bot) / 2.0
-    path.lineTo(x1, w_top - 8.0)
-    path.cubicTo(x1, w_top + 10.0, x1 - wd, w_mid - 28.0, x1 - wd, w_mid)
-    path.cubicTo(x1 - wd, w_mid + 28.0, x1, w_bot - 10.0, x1, w_bot + 8.0)
-    path.lineTo(x1, y1 - r)
-    path.quadTo(x1, y1, x1 - r, y1)
-
-    # Bottom edge into recessed bottom notch
-    path.lineTo(notch_right + 10.0, y1)
-    path.cubicTo(notch_right + 2.0, y1, notch_right - 4.0, y1 - nd, notch_right - 16.0, y1 - nd)
-    path.lineTo(notch_left + 16.0, y1 - nd)
-    path.cubicTo(notch_left + 4.0, y1 - nd, notch_left - 2.0, y1, notch_left - 10.0, y1)
-    path.lineTo(x0 + r, y1)
-    path.quadTo(x0, y1, x0, y1 - r)
-
-    # Left edge into ergonomic waist scoop
-    path.lineTo(x0, w_bot + 8.0)
-    path.cubicTo(x0, w_bot - 10.0, x0 + wd, w_mid + 28.0, x0 + wd, w_mid)
-    path.cubicTo(x0 + wd, w_mid - 28.0, x0, w_top + 10.0, x0, w_top - 8.0)
-    path.lineTo(x0, y0 + r)
-    path.quadTo(x0, y0, x0 + r, y0)
-
-    path.closeSubpath()
+    path.addRoundedRect(rect, r, r)
     return path
 
 
 class SpatialCommunicatorFrame(QFrame):
     """
-    Photorealistic frosted communicator frame with ergonomic scoops,
-    anisotropic cyan/amber dual-tone specular lighting, and corner star sparkle.
+    Architectural smoked obsidian glass monolith frame:
+    - Deep obsidian void background (#07080A to #0D0E13)
+    - Subtle top-center Hyper-Orange atmospheric diffusion
+    - 1.0px hairline graphite border with top specular highlight
     """
 
     def __init__(self, parent: Optional[QWidget] = None):
@@ -868,65 +827,36 @@ class SpatialCommunicatorFrame(QFrame):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        rect = QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5)
-        path = build_communicator_path(rect, r=26.0, nd=14.0, wd=14.0)
+        rect = QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
+        path = build_communicator_path(rect, r=14.0)
 
-        # 1. Base Smoked Obsidian Glass
+        # 1. Base Obsidian Void & Monolith Smoked Glass
         bg = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        bg.setColorAt(0.0, QColor(16, 22, 34, 215))
-        bg.setColorAt(0.48, QColor(10, 14, 22, 228))
-        bg.setColorAt(1.0, QColor(8, 10, 16, 240))
+        bg.setColorAt(0.0, QColor(14, 16, 23, 245))
+        bg.setColorAt(0.55, QColor(9, 10, 15, 250))
+        bg.setColorAt(1.0, QColor(6, 7, 10, 255))
         painter.fillPath(path, bg)
 
-        # 2. Chromatic Ambient Diffusions
-        # Top-left electric cyan glow
-        cyan_glow = QRadialGradient(rect.topLeft(), rect.width() * 0.75)
-        cyan_glow.setColorAt(0.0, QColor(0, 242, 254, 38))
-        cyan_glow.setColorAt(0.65, QColor(0, 242, 254, 0))
-        painter.fillPath(path, cyan_glow)
+        # 2. Subtle Atmospheric Hyper-Orange Ambient Glow from Top-Center
+        top_center = QPointF(rect.center().x(), rect.top() + 6.0)
+        glow = QRadialGradient(top_center, rect.width() * 0.65)
+        glow.setColorAt(0.0, QColor(255, 91, 0, 22))
+        glow.setColorAt(0.6, QColor(255, 91, 0, 4))
+        glow.setColorAt(1.0, QColor(0, 0, 0, 0))
+        painter.fillPath(path, glow)
 
-        # Bottom-right sunset amber/copper glow
-        amber_glow = QRadialGradient(rect.bottomRight(), rect.width() * 0.75)
-        amber_glow.setColorAt(0.0, QColor(245, 158, 11, 35))
-        amber_glow.setColorAt(0.65, QColor(245, 158, 11, 0))
-        painter.fillPath(path, amber_glow)
-
-        # 3. Soft outer ambient rim glow
-        glow_pen = QPen(QColor(0, 242, 254, 45), 3.0)
-        painter.strokePath(path, glow_pen)
-
-        # 4. Anisotropic Dual-Tone Specular Rim (Cyan top-left -> Amber bottom-right)
-        rim = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        rim.setColorAt(0.0, QColor(0, 242, 254, 220))     # Electric Cyan
-        rim.setColorAt(0.38, QColor(56, 189, 248, 140))
-        rim.setColorAt(0.55, QColor(245, 158, 11, 140))
-        rim.setColorAt(1.0, QColor(245, 158, 11, 230))    # Sunset Amber
-        rim_pen = QPen(rim, 1.4)
+        # 3. 1.0px Hairline Graphite & Specular Top-Lit Border
+        rim = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+        rim.setColorAt(0.0, QColor(255, 255, 255, 42))     # Top specular hairline
+        rim.setColorAt(0.18, QColor(255, 255, 255, 20))
+        rim.setColorAt(0.70, QColor(255, 255, 255, 12))
+        rim.setColorAt(1.0, QColor(255, 91, 0, 28))        # Subtle orange floor glint
+        rim_pen = QPen(rim, 1.0)
         painter.strokePath(path, rim_pen)
-
-        # 5. Bottom-Right Specular Star Sparkle (✦)
-        sp_x = rect.right() - 22.0
-        sp_y = rect.bottom() - 22.0
-        sparkle_grad = QRadialGradient(QPointF(sp_x, sp_y), 12.0)
-        sparkle_grad.setColorAt(0.0, QColor(255, 255, 255, 230))
-        sparkle_grad.setColorAt(0.4, QColor(254, 215, 170, 160))
-        sparkle_grad.setColorAt(1.0, QColor(245, 158, 11, 0))
-
-        painter.setBrush(sparkle_grad)
-        painter.setPen(Qt.PenStyle.NoPen)
-        # 4-point diamond star
-        sp_path = QPainterPath()
-        sp_path.moveTo(sp_x, sp_y - 8.0)
-        sp_path.quadTo(sp_x, sp_y, sp_x + 8.0, sp_y)
-        sp_path.quadTo(sp_x, sp_y, sp_x, sp_y + 8.0)
-        sp_path.quadTo(sp_x, sp_y, sp_x - 8.0, sp_y)
-        sp_path.quadTo(sp_x, sp_y, sp_x, sp_y - 8.0)
-        sp_path.closeSubpath()
-        painter.fillPath(sp_path, sparkle_grad)
 
 
 class SpatialCameraSensorBadge(QWidget):
-    """Top-left dual-sensor array: ambient pinhole sensor + multi-element camera aperture."""
+    """Top-left telemetry sensor badge: minimal monospaced sys-indicator."""
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -936,32 +866,16 @@ class SpatialCameraSensorBadge(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        path = QPainterPath()
+        path.addRoundedRect(rect, 4.0, 4.0)
+        painter.fillPath(path, QColor(14, 16, 23, 180))
+        painter.strokePath(path, QPen(QColor(255, 255, 255, 24), 1.0))
 
-        # 1. Pinhole Ambient Sensor Dot (left)
-        p_x, p_y = 6.0, 9.0
-        painter.setBrush(QColor(10, 14, 20, 220))
-        painter.setPen(QPen(QColor(255, 255, 255, 60), 0.6))
-        painter.drawEllipse(QPointF(p_x, p_y), 2.5, 2.5)
-
-        # 2. 3D Camera Aperture Lens (right)
-        c_x, c_y = 22.0, 9.0
-        # Outer bezel
-        painter.setBrush(QColor(8, 10, 14, 240))
-        painter.setPen(QPen(QColor(56, 189, 248, 90), 1.0))
-        painter.drawEllipse(QPointF(c_x, c_y), 6.5, 6.5)
-
-        # Inner lens aperture with optical violet/cyan reflection
-        lens_grad = QRadialGradient(QPointF(c_x - 1.5, c_y - 1.5), 5.0)
-        lens_grad.setColorAt(0.0, QColor(168, 85, 247, 180))  # Anti-reflective violet
-        lens_grad.setColorAt(0.5, QColor(6, 182, 212, 140))   # Cyan ring
-        lens_grad.setColorAt(1.0, QColor(2, 6, 12, 240))
-        painter.setBrush(lens_grad)
+        # Status pulse dot
+        painter.setBrush(QColor(255, 91, 0, 230))
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawEllipse(QPointF(c_x, c_y), 4.5, 4.5)
-
-        # Specular glint dot
-        painter.setBrush(QColor(255, 255, 255, 220))
-        painter.drawEllipse(QPointF(c_x - 1.8, c_y - 1.8), 1.0, 1.0)
+        painter.drawEllipse(QPointF(rect.center().x(), rect.center().y()), 2.5, 2.5)
 
 
 class SpatialBotAvatarBadge(QWidget):
@@ -1034,16 +948,17 @@ class SpatialBotAvatarBadge(QWidget):
         cy = self._size / 2.0
         base_r = self._size * 0.29
 
-        # 1. Topographic contour wave lines
+        # 1. Topographic contour wave lines (Electric Orange resonance perimeter)
         contour_specs = [
-            (1.24, 1.1, 130, [(2, base_r * 0.11, 0.4, 1), (3, base_r * 0.08, 1.8, -1)]),
-            (1.14, 1.2, 175, [(2, base_r * 0.13, 1.2, 1), (3, base_r * 0.09, 0.5, -2)]),
-            (1.06, 1.2, 210, [(2, base_r * 0.10, 2.2, 1), (4, base_r * 0.05, 0.8, 2)]),
+            (1.24, 1.1, 140, [(2, base_r * 0.11, 0.4, 1), (3, base_r * 0.08, 1.8, -1)]),
+            (1.14, 1.2, 185, [(2, base_r * 0.13, 1.2, 1), (3, base_r * 0.09, 0.5, -2)]),
+            (1.06, 1.2, 220, [(2, base_r * 0.10, 2.2, 1), (4, base_r * 0.05, 0.8, 2)]),
         ]
 
         for r_mult, pw, a, harm in contour_specs:
             lp = self._create_badge_loop(cx, cy, base_r * r_mult, harm, self._anim_phase)
-            pen = QPen(QColor(235, 242, 255, a))
+            line_col = QColor(255, 91, 0, a) if r_mult > 1.2 else QColor(245, 248, 255, a)
+            pen = QPen(line_col)
             pen.setWidthF(pw)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
@@ -1059,9 +974,9 @@ class SpatialBotAvatarBadge(QWidget):
         painter.setBrush(QColor(7, 8, 11, 255))
         painter.drawPath(bp)
 
-        # Sharp border
-        bp_pen = QPen(QColor(215, 225, 240, 180))
-        bp_pen.setWidthF(1.2)
+        # Sharp hairline border
+        bp_pen = QPen(QColor(255, 91, 0, 160))
+        bp_pen.setWidthF(1.0)
         painter.setPen(bp_pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(bp)
@@ -1083,7 +998,7 @@ class SpatialBotAvatarBadge(QWidget):
 
 
 class SpatialWaveformPill(QWidget):
-    """Interactive amber/orange audio waveform pill displaying live pulsing RMS levels."""
+    """Interactive Electric Orange audio waveform pill displaying live pulsing RMS levels."""
 
     clicked = pyqtSignal()
 
@@ -1123,13 +1038,13 @@ class SpatialWaveformPill(QWidget):
         # Capsule background
         path = QPainterPath()
         path.addRoundedRect(rect, 12.0, 12.0)
-        bg = QColor(245, 158, 11, 35)
+        bg = QColor(255, 91, 0, 24)
         painter.fillPath(path, bg)
 
-        border_pen = QPen(QColor(245, 158, 11, 115), 1.0)
+        border_pen = QPen(QColor(255, 91, 0, 90), 1.0)
         painter.strokePath(path, border_pen)
 
-        # 7 animated vertical bars with amber-to-orange gradient
+        # 7 animated vertical bars with Hyper-Orange gradient
         num_bars = 7
         total_w = rect.width() - 14.0
         bar_w = 2.2
@@ -1138,8 +1053,8 @@ class SpatialWaveformPill(QWidget):
         cy = rect.center().y()
 
         bar_grad = QLinearGradient(QPointF(0, rect.top()), QPointF(0, rect.bottom()))
-        bar_grad.setColorAt(0.0, QColor(251, 146, 60, 240))
-        bar_grad.setColorAt(1.0, QColor(245, 158, 11, 240))
+        bar_grad.setColorAt(0.0, QColor(255, 120, 30, 245))
+        bar_grad.setColorAt(1.0, QColor(255, 91, 0, 245))
         painter.setBrush(bar_grad)
         painter.setPen(Qt.PenStyle.NoPen)
 
@@ -1152,7 +1067,7 @@ class SpatialWaveformPill(QWidget):
 
 
 class SpatialSendPill(QPushButton):
-    """Iconic glowing sunset amber-to-orange gradient pill SEND button."""
+    """Iconic glowing Hyper-Orange capsule SEND button."""
 
     def __init__(self, text: str = "SEND", parent: Optional[QWidget] = None):
         super().__init__(text, parent)
@@ -1169,27 +1084,27 @@ class SpatialSendPill(QPushButton):
         path = QPainterPath()
         path.addRoundedRect(rect, 13.0, 13.0)
 
-        # Amber to Orange Sunset Gradient Fill
+        # Hyper-Orange Gradient Fill
         grad = QLinearGradient(rect.topLeft(), rect.bottomRight())
         if self.isDown():
-            grad.setColorAt(0.0, QColor(217, 119, 6, 240))
-            grad.setColorAt(1.0, QColor(194, 65, 12, 240))
+            grad.setColorAt(0.0, QColor(194, 65, 12, 255))
+            grad.setColorAt(1.0, QColor(154, 52, 18, 255))
         elif self.underMouse():
-            grad.setColorAt(0.0, QColor(251, 191, 36, 255))
-            grad.setColorAt(1.0, QColor(249, 115, 22, 255))
+            grad.setColorAt(0.0, QColor(255, 115, 30, 255))
+            grad.setColorAt(1.0, QColor(255, 91, 0, 255))
         else:
-            grad.setColorAt(0.0, QColor(245, 158, 11, 245))
-            grad.setColorAt(1.0, QColor(234, 88, 12, 245))
+            grad.setColorAt(0.0, QColor(255, 91, 0, 250))
+            grad.setColorAt(1.0, QColor(224, 80, 0, 250))
 
         painter.fillPath(path, grad)
 
-        # Specular rim
+        # 1px hairline specular rim
         rim_color = QColor(255, 255, 255, 140 if not self.underMouse() else 210)
         painter.strokePath(path, QPen(rim_color, 1.0))
 
         # Text
         painter.setFont(self.font())
-        painter.setPen(QColor("#1A0C02" if not self.isDown() else "#FFFFFF"))
+        painter.setPen(QColor("#FFFFFF"))
         painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, self.text())
 
 
@@ -1231,14 +1146,14 @@ class SpatialMiniToggle(QWidget):
         path = QPainterPath()
         path.addRoundedRect(rect, 7.0, 7.0)
 
-        bg = QColor(245, 158, 11, 40 if self._checked else 18)
+        bg = QColor(255, 91, 0, 50 if self._checked else 18)
         painter.fillPath(path, bg)
-        painter.strokePath(path, QPen(QColor(245, 158, 11, 110 if self._checked else 45), 0.8))
+        painter.strokePath(path, QPen(QColor(255, 91, 0, 140 if self._checked else 45), 0.8))
 
         # Knob
         kx = rect.right() - 12.0 if self._checked else rect.left() + 2.0
         knob_rect = QRectF(kx, rect.top() + 1.5, 10.0, 10.0)
-        k_color = QColor(245, 158, 11, 230 if self._checked else 90)
+        k_color = QColor(255, 91, 0, 245 if self._checked else 90)
         painter.setBrush(k_color)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawEllipse(knob_rect)

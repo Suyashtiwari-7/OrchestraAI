@@ -46,20 +46,35 @@ from .pixel_theme import (
 )
 from ..voice.sound_cues import play_ui_cue
 
+try:
+    from qfluentwidgets import (
+        Pivot,
+        SegmentedWidget,
+        PrimaryPushButton,
+        PushButton,
+        setTheme,
+        Theme,
+        setThemeColor,
+        FluentIcon,
+    )
+    _HAS_FLUENT = True
+except ImportError:
+    _HAS_FLUENT = False
+
 
 def _cyber_input_qss(accent: str) -> str:
     mfont = mono_css_stack()
     return (
-        f"QLineEdit, QComboBox {{ background: {DEFAULT_PALETTE['bg']};"
-        f" border: 2px solid {DEFAULT_PALETTE['line_hi']}; border-radius: 0px;"
-        f" color: {DEFAULT_PALETTE['ink']}; padding: 6px 8px;"
+        f"QLineEdit, QComboBox {{ background: #141722;"
+        f" border: 1px solid rgba(255, 255, 255, 0.10); border-radius: 6px;"
+        f" color: #F4F4F6; padding: 6px 10px;"
         f" font-family: {mfont}; font-size: 11px; }}"
         f"QLineEdit:focus, QComboBox:focus {{ border-color: {accent}; }}"
-        f"QComboBox::drop-down {{ border: none; width: 22px; background: {DEFAULT_PALETTE['panel']}; }}"
-        f"QComboBox QAbstractItemView {{ background: {DEFAULT_PALETTE['bg']};"
-        f" color: {DEFAULT_PALETTE['ink']}; border: 2px solid {DEFAULT_PALETTE['line_hi']};"
-        f" selection-background-color: {DEFAULT_PALETTE['accent_deep']};"
-        f" selection-color: {DEFAULT_PALETTE['accent']}; border-radius: 0px; }}"
+        f"QComboBox::drop-down {{ border: none; width: 22px; background: transparent; }}"
+        f"QComboBox QAbstractItemView {{ background: #0E1017;"
+        f" color: #F4F4F6; border: 1px solid rgba(255, 255, 255, 0.10);"
+        f" selection-background-color: rgba(255, 91, 0, 0.35);"
+        f" selection-color: #FFFFFF; border-radius: 6px; }}"
     )
 
 
@@ -621,7 +636,13 @@ class SettingsDialog(_SteppedDragDialog):
         self._page_fade_anim: Optional[QPropertyAnimation] = None
 
         self.setWindowTitle(f"{self._active_character.get('name', 'DARKI')} — Settings")
-        self.setMinimumWidth(560)
+        self.setMinimumWidth(580)
+        if _HAS_FLUENT:
+            try:
+                setTheme(Theme.DARK)
+                setThemeColor("#FF5B00")
+            except Exception:
+                pass
         self._setup_ui()
 
     def _ensure_character_defaults(self):
@@ -895,10 +916,10 @@ class SettingsDialog(_SteppedDragDialog):
         layout.setSpacing(10)
 
         hdr_row = QHBoxLayout()
-        hdr_row.addWidget(LedIndicator("on", accent_hex=self._accent, size=8))
-        title = QLabel(f"{self._active_character.get('name', 'DARKI')} // COMMAND SETTINGS")
-        title.setFont(display_font(15, 850))
-        title.setStyleSheet(f"color: {DEFAULT_PALETTE['ink']}; background: transparent;")
+        hdr_row.addWidget(LedIndicator("on", accent_hex="#FF5B00", size=8))
+        title = QLabel(f"{self._active_character.get('name', 'DARKI')} // STUDIO CONSOLE")
+        title.setFont(display_font(13, 850))
+        title.setStyleSheet(f"color: {DEFAULT_PALETTE['ink']}; background: transparent; letter-spacing: 1.5px;")
         hdr_row.addWidget(title, 1)
         close_btn = PixelButton("✕", variant="text", step=1)
         close_btn.setFixedSize(28, 28)
@@ -906,9 +927,30 @@ class SettingsDialog(_SteppedDragDialog):
         hdr_row.addWidget(close_btn)
         layout.addLayout(hdr_row)
 
-        layout.addWidget(self._build_persona_section())
-        layout.addWidget(self._build_prefs_section(settings))
-        layout.addWidget(self._build_keys_section(api_keys, settings))
+        if _HAS_FLUENT:
+            self.nav_pivot = Pivot(self.shell)
+            self.nav_pivot.addItem("tab_keys", "🧠 Intelligence & Keys")
+            self.nav_pivot.addItem("tab_prefs", "⚡ Preferences & Voice")
+            self.nav_pivot.addItem("tab_persona", "🎭 Companion Persona")
+            layout.addWidget(self.nav_pivot)
+
+            self.content_stack = QStackedWidget(self.shell)
+            self.content_stack.addWidget(self._build_keys_section(api_keys, settings))
+            self.content_stack.addWidget(self._build_prefs_section(settings))
+            self.content_stack.addWidget(self._build_persona_section())
+            layout.addWidget(self.content_stack, 1)
+
+            self.nav_pivot.currentItemChanged.connect(
+                lambda item_id: self.content_stack.setCurrentIndex(
+                    ["tab_keys", "tab_prefs", "tab_persona"].index(item_id)
+                    if item_id in ["tab_keys", "tab_prefs", "tab_persona"] else 0
+                )
+            )
+        else:
+            layout.addWidget(self._build_keys_section(api_keys, settings))
+            layout.addWidget(self._build_prefs_section(settings))
+            layout.addWidget(self._build_persona_section())
+
         layout.addLayout(self._build_footer())
         root.addWidget(self.shell)
 

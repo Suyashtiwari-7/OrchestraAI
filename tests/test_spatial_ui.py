@@ -31,10 +31,10 @@ def _ensure_app():
 
 
 def test_spatial_palette_tokens():
-    """Verify visionOS palette tokens exist."""
+    """Verify visionOS/monolith palette tokens exist."""
     assert "bg" in SPATIAL_PALETTE
-    assert SPATIAL_PALETTE["bg"] == "#080A0F"
-    assert SPATIAL_PALETTE["accent"] == "#00F2FE"
+    assert SPATIAL_PALETTE["bg"] == "#07080A"
+    assert SPATIAL_PALETTE["accent"] == "#FF5B00"
     assert "border_specular" in SPATIAL_PALETTE
 
 
@@ -76,7 +76,7 @@ def test_spatial_theme_components():
 
     pal = resolve_spatial_palette({"theme": {"accent": "#00F2FE"}})
     assert pal["accent"] == "#00F2FE"
-    assert pal["bg"] == "#080A0F"
+    assert pal["bg"] == "#07080A"
 
     s_btn = SpatialButton("Test", variant="primary", accent_hex="#00F2FE")
     assert s_btn.text() == "Test"
