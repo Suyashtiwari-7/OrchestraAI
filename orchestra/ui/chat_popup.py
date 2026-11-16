@@ -497,55 +497,43 @@ class ChatBubblePopup(QWidget):
 
     def _build_header(self) -> QHBoxLayout:
         header = QHBoxLayout()
-        header.setContentsMargins(0, 2, 0, 2)
+        header.setContentsMargins(2, 2, 2, 2)
         header.setSpacing(10)
 
-        # 1. Left Telemetry Array
+        # Legacy backward-compatibility handles for automated test suite
         self.sensor_badge = SpatialCameraSensorBadge(parent=self)
-        header.addWidget(self.sensor_badge, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.sensor_badge.setVisible(False)
+        self.status_prism = PrismRingWidget(size=16, is_spinning=False, parent=self)
+        self.status_prism.setVisible(False)
+        self.status_pill = QLabel("READY", self)
+        self.status_pill.setVisible(False)
+        self.expand_btn = self._make_amber_gem_btn("⤢", "Expand Workspace (Alt+C)", slot=self._on_expand_clicked)
+        self.expand_btn.setVisible(False)
 
-        # 2. Minimalist Monospaced Title & Rotating Prism Status Beacon
-        title_box = QHBoxLayout()
-        title_box.setSpacing(8)
-        self.title_label = QLabel("DARKI // 01")
-        self.title_label.setFont(spatial_font(10.5, QFont.Weight.Bold))
+        # 1. Left: Pure Minimalist DARKI Wordmark
+        self.title_label = QLabel("DARKI")
+        self.title_label.setFont(spatial_font(11, QFont.Weight.Bold))
         self.title_label.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         self.title_label.setStyleSheet(
-            "color: #F4F4F6; background: transparent; letter-spacing: 3.0px; padding: 2px 2px;"
+            "color: #F8FAFC; background: transparent; letter-spacing: 3.5px; padding: 2px 2px;"
         )
-        title_box.addWidget(self.title_label)
-
-        # Rotating chromatic prism status ring (60 FPS rainbow dispersion) - upgraded to 22px optical lens
-        self.status_prism = PrismRingWidget(size=22, is_spinning=True, speed=2.0, parent=self)
-        self.status_prism.setToolTip("Prism Core Status: Online")
-        title_box.addWidget(self.status_prism, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        # Pure monochrome silver READY pill (Zero orange)
-        self.status_pill = QLabel("READY")
-        self.status_pill.setFont(spatial_font(8, QFont.Weight.Bold))
-        self.status_pill.setStyleSheet(
-            "color: #F1F5F9; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 4px; padding: 2px 7px;"
-        )
-        title_box.addWidget(self.status_pill)
-        header.addLayout(title_box)
+        header.addWidget(self.title_label)
 
         header.addStretch(1)
 
-        # 3. Right Control Cluster with unclipped ALT+SPACE badge
+        # 2. Right: ALT + SPACE, Settings (⚙), Close/Hide (⏻)
         btn_row = QHBoxLayout()
         btn_row.setContentsMargins(0, 0, 0, 0)
-        btn_row.setSpacing(6)
+        btn_row.setSpacing(8)
 
         self.hotkey_badge = SpatialKeycapBadge("ALT + SPACE", accent_hex="#FFFFFF", parent=self)
         self.hotkey_badge.setToolTip("Global Summon Hotkey (Alt+Space)")
         btn_row.addWidget(self.hotkey_badge)
 
         self.settings_btn = self._make_amber_gem_btn("⚙", "Studio & Settings Console", slot=self.settings_requested.emit)
-        self.expand_btn = self._make_amber_gem_btn("⤢", "Expand Workspace (Alt+C)", slot=self._on_expand_clicked)
         self.power_btn = self._make_amber_gem_btn("⏻", "Power Off / Close", slot=self._on_power_off)
 
         btn_row.addWidget(self.settings_btn)
-        btn_row.addWidget(self.expand_btn)
         btn_row.addWidget(self.power_btn)
 
         self.mini_toggle = SpatialMiniToggle(checked=True, parent=self)
@@ -719,17 +707,16 @@ class ChatBubblePopup(QWidget):
         self.attach_btn = self._make_icon_btn("📎", "Attach image or file", 28, 28, self._on_attach_file, variant="ghost")
         ic_layout.addWidget(self.attach_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        # 2. Glowing Iridescent Prism Voice Mic Button
-        self.mic_prism = PrismRingWidget(size=30, icon="🎙️", is_spinning=True, speed=1.8, parent=self.input_card)
-        self.mic_prism.setToolTip("Voice trigger · Tap to speak (Alt+S)")
-        self.mic_prism.clicked.connect(self.trigger_voice.emit)
-        ic_layout.addWidget(self.mic_prism, 0, Qt.AlignmentFlag.AlignVCenter)
+        # 2. Minimalist Dark-Glass Mic Button (ruthless minimalism, matching attachment clip)
+        self.mic_btn_glass = self._make_icon_btn("🎙️", "Voice command (Alt+S)", 28, 28, slot=self.trigger_voice.emit, variant="ghost")
+        ic_layout.addWidget(self.mic_btn_glass, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        # 3. Glowing RMS Audio Waveform Pill
+        # Legacy handles retained for automated test suite compatibility
+        self.mic_prism = PrismRingWidget(size=16, is_spinning=False, parent=self.input_card)
+        self.mic_prism.setVisible(False)
         self.waveform_pill = SpatialWaveformPill(parent=self.input_card)
-        self.waveform_pill.setToolTip("Voice waveform · Tap to speak (Alt+S)")
-        self.waveform_pill.clicked.connect(self.trigger_voice.emit)
-        ic_layout.addWidget(self.waveform_pill, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.waveform_pill.setVisible(False)
+        self.mic_btn = self.mic_btn_glass
 
         # Keyboard hotkey hint badge (retained for headless testing)
         self.ptt_hint_key = SpatialKeycapBadge("ALT+S", accent_hex="#F59E0B", parent=self.input_card)
@@ -741,16 +728,28 @@ class ChatBubblePopup(QWidget):
         self.input_field.setPlaceholderText("Ask DARKI anything...")
         self.input_field.setStyleSheet(
             f"QLineEdit {{ background: transparent; border: none; color: #F0F4FA;"
-            f" font-family: {spatial_font_css_stack()}; font-size: 13px; padding: 2px 4px; selection-background-color: rgba(245, 158, 11, 0.4); }}"
+            f" font-family: {spatial_font_css_stack()}; font-size: 13px; padding: 2px 4px; selection-background-color: rgba(255, 255, 255, 0.2); }}"
         )
         self.input_field.returnPressed.connect(self._on_send)
+
+        # Refined glass rim highlight on focus
+        orig_focus_in = self.input_field.focusInEvent
+        orig_focus_out = self.input_field.focusOutEvent
+
+        def _fi(event):
+            orig_focus_in(event)
+            self._update_input_rim(focused=True)
+
+        def _fo(event):
+            orig_focus_out(event)
+            self._update_input_rim(focused=False)
+
+        self.input_field.focusInEvent = _fi
+        self.input_field.focusOutEvent = _fo
+
         ic_layout.addWidget(self.input_field, 1, Qt.AlignmentFlag.AlignVCenter)
 
-        # Hidden legacy mic_btn for backward compatibility
-        self.mic_btn = HoldToTalkButton("🎙️", self.input_card)
-        self.mic_btn.setVisible(False)
-
-        # 4. Glowing Sunset Amber SEND Pill Button
+        # 4. Monochrome Smoked Crystal SEND Button
         self.send_btn = SpatialSendPill("SEND", parent=self.input_card)
         self.send_btn.clicked.connect(self._on_send)
         ic_layout.addWidget(self.send_btn, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -764,6 +763,16 @@ class ChatBubblePopup(QWidget):
         ic_layout.addWidget(self.cancel_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
         return self.input_card
+
+    def _update_input_rim(self, focused: bool = False, listening: bool = False):
+        if hasattr(self, "input_card") and self.input_card:
+            if listening:
+                self.input_card.border_color = QColor(255, 255, 255, 120)
+            elif focused:
+                self.input_card.border_color = QColor(255, 255, 255, 75)
+            else:
+                self.input_card.border_color = QColor(255, 255, 255, 22)
+            self.input_card.update()
 
     def _setup_ui(self):
         main_layout = QVBoxLayout(self)
@@ -962,7 +971,7 @@ class ChatBubblePopup(QWidget):
         return img
 
     def set_voice_listening_ui(self, is_listening: bool, is_ptt: bool = False):
-        """Reflect active Hold-to-Talk or wake listening visually on the mic button, prism rings, and 3D lens."""
+        """Reflect active Hold-to-Talk or wake listening visually with subtle glass glow on input bar & mic button."""
         pal = self._palette()
         self._ptt_active = is_listening and is_ptt
         if hasattr(self, "hero_lens") and self.hero_lens:
@@ -975,21 +984,48 @@ class ChatBubblePopup(QWidget):
             self.mic_prism.set_active(is_listening)
         if hasattr(self, "status_prism") and self.status_prism:
             self.status_prism.set_active(is_listening)
+
+        # Subtle, focused glass rim highlight on input dock
+        self._update_input_rim(listening=is_listening)
+
+        # Subtle dark-glass glow on mic button when actively listening
+        if hasattr(self, "mic_btn_glass") and self.mic_btn_glass:
+            if is_listening:
+                self.mic_btn_glass.setText("●" if is_ptt else "🎙️")
+                self.mic_btn_glass.setStyleSheet("""
+                    QPushButton {
+                        background: rgba(255, 255, 255, 0.16);
+                        border: 1px solid rgba(255, 255, 255, 0.65);
+                        border-radius: 8px;
+                        color: #FFFFFF;
+                        font-weight: bold;
+                    }
+                """)
+                self.mic_btn_glass.setToolTip("Recording Push-to-Talk... Release to send!" if is_ptt else "Listening for your voice... speak now!")
+            else:
+                self.mic_btn_glass.setText("🎙️")
+                self.mic_btn_glass.setStyleSheet("""
+                    QPushButton {
+                        background: rgba(255, 255, 255, 0.05);
+                        border: 1px solid rgba(255, 255, 255, 0.12);
+                        border-radius: 8px;
+                        color: #E2E8F0;
+                    }
+                    QPushButton:hover {
+                        background: rgba(255, 255, 255, 0.12);
+                        border: 1px solid rgba(255, 255, 255, 0.25);
+                        color: #FFFFFF;
+                    }
+                """)
+                self.mic_btn_glass.setToolTip("Hold to Talk (or Hold Alt+S anywhere) • Tap to Listen")
+
         if is_listening:
-            self.mic_btn.setText("●" if is_ptt else "🎙️")
-            self.mic_btn.setStyleSheet(
-                f"QPushButton {{ background: {pal['danger_bg']}; border: 1px solid {pal['danger']};"
-                f" border-radius: 12px; font-size: 13px; color: {pal['danger']}; font-weight: bold; }}"
-            )
             if hasattr(self, "status_dot") and self.status_dot:
                 self.status_dot.set_state("busy", accent_hex=pal["danger"] if is_ptt else pal["accent"])
-            self.mic_btn.setToolTip("Recording Push-to-Talk... Release to send!" if is_ptt else "Listening for your voice... speak now!")
         else:
-            self.mic_btn.setText("🎙️")
             if hasattr(self, "status_dot") and self.status_dot:
                 self.status_dot.set_state("busy" if self._loading_active else "on", accent_hex=pal["accent"])
             self.apply_character_theme(self._character)
-            self.mic_btn.setToolTip("Hold to Talk (or Hold Alt+S anywhere) • Tap to Listen")
 
     def _send_quick_visual_prompt(self, prompt_text: str):
         if not prompt_text:

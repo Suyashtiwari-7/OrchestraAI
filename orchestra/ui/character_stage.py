@@ -225,72 +225,17 @@ class CharacterStageWidget(QLabel):
         if self._show_holo_pad:
             self._draw_holo_pad(painter, cx, shadow_y + 4, s)
 
-        # 1. Soft Ambient Radial Ground Contact Shadow (anchors companion firmly to desktop)
-        aura_rw = s * 0.52
-        aura_rh = s * 0.18
-        contact_shadow = QRadialGradient(QPointF(cx, shadow_y + 2), aura_rw * 1.15)
-        contact_shadow.setColorAt(0.0, QColor(0, 0, 0, 185))
-        contact_shadow.setColorAt(0.45, QColor(0, 0, 0, 95))
-        contact_shadow.setColorAt(0.80, QColor(0, 0, 0, 30))
+        # 1. Subtle, natural soft dark contact shadow directly underneath shoes
+        shadow_rw = s * 0.36
+        shadow_rh = s * 0.11
+        contact_shadow = QRadialGradient(QPointF(cx, shadow_y + 2), shadow_rw)
+        contact_shadow.setColorAt(0.0, QColor(0, 0, 0, 160))
+        contact_shadow.setColorAt(0.4, QColor(0, 0, 0, 80))
+        contact_shadow.setColorAt(0.75, QColor(0, 0, 0, 25))
         contact_shadow.setColorAt(1.0, QColor(0, 0, 0, 0))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QBrush(contact_shadow))
-        painter.drawEllipse(QPointF(cx, shadow_y + 2), aura_rw * 1.15, aura_rh * 1.25)
-
-        # 2. Rotating Iridescent Chromatic Prism Light Pool (grounds companion to the HUD with optical glass caustics)
-        stops_prism = [
-            (0.00, QColor(255, 255, 255, 255)),  # White specular flare
-            (0.06, QColor(255, 235, 170, 230)),  # Solar diamond
-            (0.14, QColor(255, 120, 40, 210)),   # Tangerine amber
-            (0.24, QColor(244, 63, 130, 210)),   # Rose magenta
-            (0.38, QColor(168, 85, 247, 215)),   # Electric violet
-            (0.52, QColor(59, 130, 246, 220)),   # Royal sapphire
-            (0.66, QColor(0, 242, 254, 230)),    # Glacial ice cyan
-            (0.80, QColor(16, 185, 129, 215)),   # Emerald dispersion
-            (0.92, QColor(245, 158, 11, 225)),   # Golden amber
-            (1.00, QColor(255, 255, 255, 255)),  # Return to specular flare
-        ]
-
-        painter.save()
-        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Screen)
-
-        # Layer A: Ultra-soft wide ground dispersion haze
-        haze_grad = QConicalGradient(QPointF(cx, shadow_y + 2), self._hud_angle)
-        for pos, col in stops_prism:
-            haze_grad.setColorAt(pos, QColor(col.red(), col.green(), col.blue(), int(col.alpha() * 0.28)))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(haze_grad, 8.5))
-        painter.drawEllipse(QPointF(cx, shadow_y + 2), aura_rw, aura_rh)
-
-        # Layer B: Medium chromatic optical dispersion body
-        mid_grad = QConicalGradient(QPointF(cx, shadow_y + 2), self._hud_angle)
-        for pos, col in stops_prism:
-            mid_grad.setColorAt(pos, QColor(col.red(), col.green(), col.blue(), int(col.alpha() * 0.65)))
-        painter.setPen(QPen(mid_grad, 4.0))
-        painter.drawEllipse(QPointF(cx, shadow_y + 2), aura_rw, aura_rh)
-
-        # Layer C: Razor sharp caustic core line
-        caustic_grad = QConicalGradient(QPointF(cx, shadow_y + 2), self._hud_angle)
-        for pos, col in stops_prism:
-            caustic_grad.setColorAt(pos, col)
-        painter.setPen(QPen(caustic_grad, 1.6))
-        painter.drawEllipse(QPointF(cx, shadow_y + 2), aura_rw, aura_rh)
-
-        # Layer D: Directional specular caustic flare traveling along ground ellipse
-        rad = math.radians(-self._hud_angle)
-        fx = cx + aura_rw * math.cos(rad)
-        fy = (shadow_y + 2) + aura_rh * math.sin(rad)
-        g_flare_r = max(6.0, s * 0.08)
-        ground_flare = QRadialGradient(QPointF(fx, fy), g_flare_r)
-        ground_flare.setColorAt(0.0, QColor(255, 255, 255, 240))
-        ground_flare.setColorAt(0.35, QColor(0, 242, 254, 120))
-        ground_flare.setColorAt(0.70, QColor(168, 85, 247, 50))
-        ground_flare.setColorAt(1.0, QColor(0, 0, 0, 0))
-        painter.setBrush(QBrush(ground_flare))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawEllipse(QPointF(fx, fy), g_flare_r, g_flare_r * 0.6)
-
-        painter.restore()
+        painter.drawEllipse(QPointF(cx, shadow_y + 2), shadow_rw, shadow_rh)
 
         # Invisible alpha=1 hit-surface so Win32 translucent window captures every click on the companion
         hit_r = s * 0.46
