@@ -401,9 +401,10 @@ class ChatBubblePopup(QWidget):
             | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.Tool
         )
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.resize(440, 360)
-        self.setMinimumSize(360, 220)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setStyleSheet("background: transparent;")
+        self.resize(560, 360)
+        self.setMinimumSize(480, 220)
         self.setMaximumSize(720, 980)
 
         self.chat_history: list = []
@@ -496,8 +497,8 @@ class ChatBubblePopup(QWidget):
 
     def _build_header(self) -> QHBoxLayout:
         header = QHBoxLayout()
-        header.setContentsMargins(4, 2, 4, 2)
-        header.setSpacing(8)
+        header.setContentsMargins(0, 2, 0, 2)
+        header.setSpacing(10)
 
         # 1. Left Telemetry Array
         self.sensor_badge = SpatialCameraSensorBadge(parent=self)
@@ -505,17 +506,17 @@ class ChatBubblePopup(QWidget):
 
         # 2. Minimalist Monospaced Title & Rotating Prism Status Beacon
         title_box = QHBoxLayout()
-        title_box.setSpacing(6)
+        title_box.setSpacing(8)
         self.title_label = QLabel("DARKI // 01")
         self.title_label.setFont(spatial_font(10.5, QFont.Weight.Bold))
         self.title_label.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         self.title_label.setStyleSheet(
-            "color: #F4F4F6; background: transparent; letter-spacing: 3.5px; padding: 2px 2px;"
+            "color: #F4F4F6; background: transparent; letter-spacing: 3.0px; padding: 2px 2px;"
         )
         title_box.addWidget(self.title_label)
 
-        # Rotating chromatic prism status ring (60 FPS rainbow dispersion)
-        self.status_prism = PrismRingWidget(size=16, is_spinning=True, speed=2.0, parent=self)
+        # Rotating chromatic prism status ring (60 FPS rainbow dispersion) - upgraded to 22px optical lens
+        self.status_prism = PrismRingWidget(size=22, is_spinning=True, speed=2.0, parent=self)
         self.status_prism.setToolTip("Prism Core Status: Online")
         title_box.addWidget(self.status_prism, 0, Qt.AlignmentFlag.AlignVCenter)
 
@@ -533,7 +534,7 @@ class ChatBubblePopup(QWidget):
         # 3. Right Control Cluster with unclipped ALT+SPACE badge
         btn_row = QHBoxLayout()
         btn_row.setContentsMargins(0, 0, 0, 0)
-        btn_row.setSpacing(8)
+        btn_row.setSpacing(6)
 
         self.hotkey_badge = SpatialKeycapBadge("ALT + SPACE", accent_hex="#FFFFFF", parent=self)
         self.hotkey_badge.setToolTip("Global Summon Hotkey (Alt+Space)")
@@ -718,7 +719,13 @@ class ChatBubblePopup(QWidget):
         self.attach_btn = self._make_icon_btn("📎", "Attach image or file", 28, 28, self._on_attach_file, variant="ghost")
         ic_layout.addWidget(self.attach_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        # 2. Glowing Amber RMS Audio Waveform Pill
+        # 2. Glowing Iridescent Prism Voice Mic Button
+        self.mic_prism = PrismRingWidget(size=30, icon="🎙️", is_spinning=True, speed=1.8, parent=self.input_card)
+        self.mic_prism.setToolTip("Voice trigger · Tap to speak (Alt+S)")
+        self.mic_prism.clicked.connect(self.trigger_voice.emit)
+        ic_layout.addWidget(self.mic_prism, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        # 3. Glowing RMS Audio Waveform Pill
         self.waveform_pill = SpatialWaveformPill(parent=self.input_card)
         self.waveform_pill.setToolTip("Voice waveform · Tap to speak (Alt+S)")
         self.waveform_pill.clicked.connect(self.trigger_voice.emit)
@@ -760,7 +767,7 @@ class ChatBubblePopup(QWidget):
 
     def _setup_ui(self):
         main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(4, 4, 4, 4)
+        main_layout.setContentsMargins(0, 0, 0, 0)
         self.card = SpatialCommunicatorFrame(parent=self)
         self.card.setObjectName("ChatCommunicatorCard")
         card_layout = QVBoxLayout(self.card)
@@ -781,7 +788,7 @@ class ChatBubblePopup(QWidget):
         self.scroll_container = QWidget()
         self.scroll_container.setStyleSheet("background: transparent;")
         self.scroll_layout = QVBoxLayout(self.scroll_container)
-        self.scroll_layout.setContentsMargins(0, 4, 2, 4)
+        self.scroll_layout.setContentsMargins(0, 14, 2, 8)
         self.scroll_layout.setSpacing(10)
         self.scroll_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.scroll_area.setWidget(self.scroll_container)
@@ -955,7 +962,7 @@ class ChatBubblePopup(QWidget):
         return img
 
     def set_voice_listening_ui(self, is_listening: bool, is_ptt: bool = False):
-        """Reflect active Hold-to-Talk or wake listening visually on the mic button and 3D lens."""
+        """Reflect active Hold-to-Talk or wake listening visually on the mic button, prism rings, and 3D lens."""
         pal = self._palette()
         self._ptt_active = is_listening and is_ptt
         if hasattr(self, "hero_lens") and self.hero_lens:
@@ -964,6 +971,10 @@ class ChatBubblePopup(QWidget):
             self.circular_lens.set_pulse(1.0 if is_listening else 0.0)
         if hasattr(self, "ptt_hint_key"):
             self.ptt_hint_key.set_down(bool(is_listening and is_ptt))
+        if hasattr(self, "mic_prism") and self.mic_prism:
+            self.mic_prism.set_active(is_listening)
+        if hasattr(self, "status_prism") and self.status_prism:
+            self.status_prism.set_active(is_listening)
         if is_listening:
             self.mic_btn.setText("●" if is_ptt else "🎙️")
             self.mic_btn.setStyleSheet(
@@ -1456,8 +1467,9 @@ class ChatBubblePopup(QWidget):
                         content_h += item.layout().sizeHint().height() + 10
             target_h = max(260, min(650, base_chrome_h + content_h + 16))
 
-        if abs(self.height() - target_h) > 8:
-            self.resize(self.width(), target_h)
+        target_w = max(560, self.width())
+        if abs(self.height() - target_h) > 8 or self.width() < 560:
+            self.resize(target_w, target_h)
 
     def _scroll_to_bottom(self):
         sb = self.scroll_area.verticalScrollBar()
@@ -1492,7 +1504,7 @@ class ChatBubblePopup(QWidget):
         super().keyPressEvent(event)
 
     def _apply_windows_glass_blur(self):
-        """Apply Windows 10/11 DWM Blur Behind or Acrylic effect to window."""
+        """Apply Windows 10/11 DWM dark mode and eliminate rectangular border artifacts."""
         if sys.platform != "win32":
             return
         try:
@@ -1500,53 +1512,20 @@ class ChatBubblePopup(QWidget):
             hwnd = int(self.winId())
             dwmapi = ctypes.windll.dwmapi
 
-            # 1. Windows 11 Immersive Dark Mode
+            # 1. Windows 11 Immersive Dark Mode (DWMWA_USE_IMMERSIVE_DARK_MODE = 20)
             dark_mode = ctypes.c_int(1)
             dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark_mode), ctypes.sizeof(dark_mode))
 
-            # 2. Windows 11 Acrylic system backdrop (DWMSBT_TRANSIENTWINDOW = 3)
-            backdrop = ctypes.c_int(3)
-            dwmapi.DwmSetWindowAttribute(hwnd, 38, ctypes.byref(backdrop), ctypes.sizeof(backdrop))
+            # 2. Eliminate rectangular DWM non-client border (DWMWA_BORDER_COLOR = 34 -> DWMWA_COLOR_NONE = 0xFFFFFFFE)
+            border_none = ctypes.c_uint(0xFFFFFFFE)
+            dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(border_none), ctypes.sizeof(border_none))
 
-            # 3. Extend Frame into client area
-            class MARGINS(ctypes.Structure):
-                _fields_ = [
-                    ("cxLeftWidth", ctypes.c_int),
-                    ("cxRightWidth", ctypes.c_int),
-                    ("cyTopHeight", ctypes.c_int),
-                    ("cyBottomHeight", ctypes.c_int),
-                ]
-            margins = MARGINS(-1, -1, -1, -1)
-            dwmapi.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(margins))
-
-            # 4. User32 SetWindowCompositionAttribute Acrylic fallback (Win10 / Win11)
-            class ACCENT_POLICY(ctypes.Structure):
-                _fields_ = [
-                    ("AccentState", ctypes.c_int),
-                    ("AccentFlags", ctypes.c_int),
-                    ("GradientColor", ctypes.c_int),
-                    ("AnimationId", ctypes.c_int),
-                ]
-
-            class WINDOWCOMPOSITIONATTRIBDATA(ctypes.Structure):
-                _fields_ = [
-                    ("Attribute", ctypes.c_int),
-                    ("Data", ctypes.c_void_p),
-                    ("SizeOfData", ctypes.c_size_t),
-                ]
-
-            accent = ACCENT_POLICY()
-            accent.AccentState = 3  # ACCENT_ENABLE_BLURBEHIND (clean Gaussian desktop blur behind)
-            accent.AccentFlags = 0
-            accent.GradientColor = 0
-
-            data = WINDOWCOMPOSITIONATTRIBDATA()
-            data.Attribute = 19  # WCA_ACCENT_POLICY
-            data.Data = ctypes.cast(ctypes.pointer(accent), ctypes.c_void_p)
-            data.SizeOfData = ctypes.sizeof(accent)
-
-            ctypes.windll.user32.SetWindowCompositionAttribute(hwnd, ctypes.byref(data))
+            # 3. Suppress DWM rectangular window corner rounding to let Qt render the squircle path cleanly
+            # DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_DONOTROUND = 1
+            corner_pref = ctypes.c_int(1)
+            dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(corner_pref), ctypes.sizeof(corner_pref))
         except Exception:
+            pass
             pass
 
     def showEvent(self, event):

@@ -815,38 +815,39 @@ def paint_prism_ring(
 ):
     """
     Renders a 60 FPS rotating iridescent chromatic rainbow light dispersion ring
-    inside a dark recessed circular well with smoked crystal depth.
+    with multi-stop radial glow and real optical glass caustic dispersion.
     """
     import math
     cx, cy = center.x(), center.y()
-    r_groove = radius * 0.94
-    r_ring = radius * 0.76
-    r_disc = radius * 0.62
+    r_well = radius * 0.96
+    r_ring = radius * 0.74
+    r_disc = radius * 0.58
 
-    # 1. Dark recessed circular well / groove
+    # 1. Dark recessed circular well / groove with soft inner shadow
     groove_path = QPainterPath()
-    groove_path.addEllipse(center, r_groove, r_groove)
-    groove_bg = QRadialGradient(center, r_groove)
-    groove_bg.setColorAt(0.0, QColor(6, 7, 10, 255))
-    groove_bg.setColorAt(0.85, QColor(10, 12, 17, 255))
-    groove_bg.setColorAt(1.0, QColor(18, 22, 30, 255))
+    groove_path.addEllipse(center, r_well, r_well)
+    groove_bg = QRadialGradient(center, r_well)
+    groove_bg.setColorAt(0.0, QColor(4, 5, 8, 255))
+    groove_bg.setColorAt(0.70, QColor(8, 10, 15, 255))
+    groove_bg.setColorAt(0.92, QColor(14, 18, 26, 255))
+    groove_bg.setColorAt(1.0, QColor(24, 30, 42, 255))
     painter.fillPath(groove_path, groove_bg)
-    painter.strokePath(groove_path, QPen(QColor(255, 255, 255, 22), 1.0))
+    painter.strokePath(groove_path, QPen(QColor(255, 255, 255, 26), 1.0))
 
     if is_active:
-        # 2. Conical Iridescent Rainbow Dispersion Gradient (Cyan, Magenta, Amber, White Flare)
+        # 2. Conical Iridescent Rainbow Dispersion Gradient (Full Spectral Caustic)
         grad = QConicalGradient(center, angle)
         stops = [
             (0.00, QColor(255, 255, 255, 255)),  # White specular flare
-            (0.06, QColor(255, 235, 160, 245)),  # Golden glint
-            (0.12, QColor(255, 91, 0, 240)),    # Hot hyper orange
-            (0.22, QColor(236, 72, 153, 235)),  # Vivid magenta / pink
-            (0.35, QColor(168, 85, 247, 225)),  # Electric violet
-            (0.48, QColor(59, 130, 246, 230)),  # Royal blue
-            (0.62, QColor(0, 242, 254, 240)),   # Ice cyan
-            (0.75, QColor(16, 185, 129, 230)),  # Emerald dispersion green
-            (0.88, QColor(245, 158, 11, 235)),  # Warm amber
-            (1.00, QColor(255, 255, 255, 255)),  # Back to flare
+            (0.05, QColor(255, 235, 170, 245)),  # Solar diamond glint
+            (0.12, QColor(255, 120, 40, 235)),   # Amber / tangerine
+            (0.22, QColor(244, 63, 130, 230)),   # Hot magenta / rose
+            (0.36, QColor(168, 85, 247, 225)),   # Electric violet
+            (0.50, QColor(59, 130, 246, 230)),   # Royal sapphire
+            (0.64, QColor(0, 242, 254, 240)),    # Glacial ice cyan
+            (0.78, QColor(16, 185, 129, 230)),   # Emerald dispersion
+            (0.90, QColor(245, 158, 11, 235)),   # Golden amber
+            (1.00, QColor(255, 255, 255, 255)),  # Return to specular flare
         ]
         for pos, col in stops:
             grad.setColorAt(pos, col)
@@ -854,52 +855,68 @@ def paint_prism_ring(
         ring_path = QPainterPath()
         ring_path.addEllipse(center, r_ring, r_ring)
 
-        # Additive Screen blend mode for vibrant optical bloom & light dispersion
+        # Additive Screen blend mode for vibrant optical bloom & glass caustics
         painter.save()
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Screen)
 
-        # Soft chromatic bloom
-        bloom_w = max(3.0, radius * 0.24)
-        bloom_pen = QPen(grad, bloom_w)
-        painter.strokePath(ring_path, bloom_pen)
+        # Layer A: Ultra-soft wide chromatic haze (dispersion halo)
+        haze_w = max(7.0, radius * 0.58)
+        haze_grad = QConicalGradient(center, angle)
+        for pos, col in stops:
+            haze_grad.setColorAt(pos, QColor(col.red(), col.green(), col.blue(), int(col.alpha() * 0.28)))
+        painter.strokePath(ring_path, QPen(haze_grad, haze_w))
 
-        # Crisp caustic core line
-        caustic_w = max(1.5, radius * 0.11)
-        caustic_pen = QPen(grad, caustic_w)
-        painter.strokePath(ring_path, caustic_pen)
+        # Layer B: Medium chromatic dispersion body
+        body_w = max(3.8, radius * 0.32)
+        body_grad = QConicalGradient(center, angle)
+        for pos, col in stops:
+            body_grad.setColorAt(pos, QColor(col.red(), col.green(), col.blue(), int(col.alpha() * 0.65)))
+        painter.strokePath(ring_path, QPen(body_grad, body_w))
 
-        # Directional white specular flare hot-spot
+        # Layer C: Intense sharp razor caustic core line
+        caustic_w = max(1.6, radius * 0.12)
+        painter.strokePath(ring_path, QPen(grad, caustic_w))
+
+        # Layer D: Multi-stop directional specular flare hot-spot with soft corona
         rad = math.radians(-angle)
         fx = cx + r_ring * math.cos(rad)
         fy = cy + r_ring * math.sin(rad)
-        flare_r = max(4.0, radius * 0.28)
+        flare_r = max(6.0, radius * 0.45)
         flare = QRadialGradient(QPointF(fx, fy), flare_r)
-        flare.setColorAt(0.0, QColor(255, 255, 255, 255))
-        flare.setColorAt(0.35, QColor(255, 255, 255, 180))
-        flare.setColorAt(1.0, QColor(255, 255, 255, 0))
+        flare.setColorAt(0.00, QColor(255, 255, 255, 255))
+        flare.setColorAt(0.20, QColor(255, 255, 255, 210))
+        flare.setColorAt(0.45, QColor(0, 242, 254, 110))
+        flare.setColorAt(0.70, QColor(168, 85, 247, 45))
+        flare.setColorAt(1.00, QColor(0, 0, 0, 0))
         painter.setBrush(QBrush(flare))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawEllipse(QPointF(fx, fy), flare_r, flare_r)
+
         painter.restore()
 
-    # 3. Inner Smoked Crystal Button Disc
+    # 3. Inner Smoked Crystal Button Disc with refractive depth
     disc_path = QPainterPath()
     disc_path.addEllipse(center, r_disc, r_disc)
-    disc_bg = QLinearGradient(QPointF(cx, cy - r_disc), QPointF(cx, cy + r_disc))
+    disc_bg = QRadialGradient(QPointF(cx, cy - r_disc * 0.3), r_disc * 1.2)
     if is_down:
-        disc_bg.setColorAt(0.0, QColor(20, 24, 34, 255))
+        disc_bg.setColorAt(0.0, QColor(22, 26, 36, 255))
         disc_bg.setColorAt(1.0, QColor(10, 12, 16, 255))
     else:
-        disc_bg.setColorAt(0.0, QColor(36, 42, 56, 255))
-        disc_bg.setColorAt(1.0, QColor(16, 18, 26, 255))
+        disc_bg.setColorAt(0.0, QColor(42, 50, 68, 255))
+        disc_bg.setColorAt(0.6, QColor(20, 24, 34, 255))
+        disc_bg.setColorAt(1.0, QColor(12, 14, 20, 255))
     painter.fillPath(disc_path, disc_bg)
 
-    # Top specular highlight arc on inner disc
-    painter.strokePath(disc_path, QPen(QColor(255, 255, 255, 60 if not is_down else 25), 0.9))
+    # 1.0px Specular rim highlight arc on inner disc
+    disc_rim = QLinearGradient(QPointF(cx, cy - r_disc), QPointF(cx, cy + r_disc))
+    disc_rim.setColorAt(0.0, QColor(255, 255, 255, 120 if not is_down else 40))
+    disc_rim.setColorAt(0.4, QColor(255, 255, 255, 40))
+    disc_rim.setColorAt(1.0, QColor(255, 255, 255, 15))
+    painter.strokePath(disc_path, QPen(disc_rim, 1.0))
 
     # 4. Center Icon or Glyph
     if icon:
-        painter.setFont(spatial_font(max(7.5, radius * 0.44), QFont.Weight.Bold))
+        painter.setFont(spatial_font(max(8.0, radius * 0.44), QFont.Weight.Bold))
         painter.setPen(QColor("#FFFFFF" if not is_down else "#C0C8D6"))
         icon_rect = QRectF(cx - r_disc, cy - r_disc, r_disc * 2, r_disc * 2)
         painter.drawText(icon_rect, Qt.AlignmentFlag.AlignCenter, icon)
