@@ -487,13 +487,35 @@ def _resolve_static_asset(filename: str) -> Optional[Path]:
     return None
 
 
+def terminate_running_instance(api_base: str = "http://127.0.0.1:8000") -> bool:
+    """Politely terminate existing running DARKI process so a fresh instance can start."""
+    try:
+        import requests
+        requests.post(f"{api_base.rstrip('/')}/api/desktop/quit", timeout=1.0)
+        time.sleep(0.4)
+        return True
+    except Exception:
+        pass
+    return False
+
+
 def main(argv: Optional[List[str]] = None):
     """Main entry point for DARKI desktop application."""
     _install_excepthooks()
     args = list(sys.argv[1:] if argv is None else argv)
     background_mode = "--background" in args
+    restart_mode = "--restart" in args or "--force" in args or "-r" in args
+
+    if restart_mode:
+        logger.info("Restart requested: terminating existing background instance...")
+        terminate_running_instance()
+        time.sleep(0.4)
 
     acquired, mutex_handle = acquire_single_instance_mutex()
+    if not acquired and restart_mode:
+        time.sleep(0.4)
+        acquired, mutex_handle = acquire_single_instance_mutex()
+
     if not acquired:
         logger.info("DARKI is already running — summoning active instance instead of starting a duplicate.")
         if not background_mode:
