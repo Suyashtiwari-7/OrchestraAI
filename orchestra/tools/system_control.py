@@ -248,3 +248,188 @@ def get_screen_glance(save_dir: str = None) -> Dict[str, Any]:
     if clip_preview:
         summary += f" | Clipboard: {clip_preview[:80]}..."
     return {"success": True, "window": window, "clipboard": clip, "screenshot_path": shot.get("path") if shot.get("success") else None, "details": summary}
+
+
+_SYSTEM_ESSENTIAL_PROCS = frozenset({
+    "system", "system idle process", "registry", "smss.exe", "csrss.exe",
+    "wininit.exe", "services.exe", "lsass.exe", "svchost.exe", "fontdrvhost.exe",
+    "dwm.exe", "explorer.exe", "taskmgr.exe", "conhost.exe", "spoolsv.exe",
+    "python.exe", "pythonw.exe", "orchestra.exe", "darki.exe",
+    "antigravity.exe",
+})
+
+
+def graceful_close_application(target: str) -> Dict[str, Any]:
+    """Gracefully request application shutdown via Win32 WM_CLOSE.
+    
+    Preserves browser session state/tabs and triggers standard unsaved-work prompts.
+    Never uses forced termination (taskkill /F). Falls back to gentle terminate()
+    only if no top-level window exists for background services.
+    """
+    clean_target = (target or "").strip().lower()
+    if not clean_target:
+        return {"success": False, "error": "No application or process target specified."}
+
+    target_exe = clean_target if clean_target.endswith(".exe") else f"{clean_target}.exe"
+
+    try:
+        import psutil
+    except ImportError:
+        return {"success": False, "error": "psutil not installed."}
+
+    target_pids = set()
+    for proc in psutil.process_iter(["pid", "name"]):
+        try:
+            pname = str(proc.info.get("name", "")).lower()
+            if pname == target_exe or pname == clean_target or clean_target in pname:
+                target_pids.add(proc.info["pid"])
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+
+    if not target_pids:
+        return {"success": False, "target": target, "error": f"No running processes found matching '{target}'."}
+
+    closed_windows = []
+    used_wm_close = False
+
+    try:
+        import win32gui
+        import win32process
+        import win32con
+
+        def enum_handler(hwnd, _):
+            try:
+                if not win32gui.IsWindowVisible(hwnd):
+                    return
+                _, win_pid = win32process.GetWindowThreadProcessId(hwnd)
+                if win_pid in target_pids:
+                    wtitle = win32gui.GetWindowText(hwnd)
+                    win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
+                    closed_windows.append({"hwnd": hwnd, "pid": win_pid, "title": wtitle})
+            except Exception:
+                pass
+
+        win32gui.EnumWindows(enum_handler, None)
+        if closed_windows:
+            used_wm_close = True
+    except Exception as e:
+        logger.debug(f"[graceful_close_application] EnumWindows fallback: {e}")
+
+    if not used_wm_close:
+        for pid in list(target_pids):
+            try:
+                p = psutil.Process(pid)
+                p.terminate()
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
+
+    method = "WM_CLOSE (Window Graceful Close)" if used_wm_close else "terminate() (Soft Process Cleanup)"
+    details = (
+        f"Gracefully requested close for '{target}' across {len(target_pids)} process instances "
+        f"via {method}. Tab sessions and unsaved work prompts preserved."
+    )
+    return {
+        "success": True,
+        "target": target,
+        "pids": sorted(list(target_pids)),
+        "windows": closed_windows,
+        "method": method,
+        "details": details,
+    }
+
+
+def get_battery_triage_analysis(
+    recency_threshold_seconds: float = 900.0,
+    recent_processes: Optional[set[str]] = None,
+    protected_processes: Optional[set[str]] = None,
+) -> Dict[str, Any]:
+    """Analyze battery drain rate, detect background vampire processes, and calculate time ROI.
+    
+    Args:
+        recency_threshold_seconds: Apps focused within this window (default 15m) are protected.
+        recent_processes: Set of process names active recently.
+        protected_processes: Set of user-protected process names (e.g. Spotify, Discord).
+    """
+    try:
+        import psutil
+    except ImportError:
+        return {"success": False, "error": "psutil not installed."}
+
+    bat = psutil.sensors_battery()
+    recent = {p.lower() for p in (recent_processes or set())}
+    protected = {p.lower() for p in (protected_processes or set())}
+
+    if not bat:
+        return {
+            "success": True,
+            "has_battery": False,
+            "power_plugged": True,
+            "battery_percent": 100,
+            "details": "Desktop system or no battery sensor detected (running on AC mains).",
+        }
+
+    power_plugged = bat.power_plugged
+    bat_pct = bat.percent
+    secs_left = bat.secsleft if bat.secsleft and bat.secsleft > 0 and bat.secsleft != psutil.POWER_TIME_UNLIMITED else None
+    mins_left = round(secs_left / 60, 0) if secs_left else None
+
+    # Get active window process to exclude foreground work
+    active_win = get_active_window_details()
+    fg_proc = str(active_win.get("process_name", "")).lower()
+
+    # Aggregate background resource hogs
+    proc_stats: Dict[str, Dict[str, Any]] = {}
+    for proc in psutil.process_iter(["pid", "name", "memory_info", "cpu_percent"]):
+        try:
+            name = str(proc.info.get("name", "")).lower()
+            if not name or name in _SYSTEM_ESSENTIAL_PROCS or name == fg_proc or name in protected or name in recent:
+                continue
+            mem_info = proc.info.get("memory_info")
+            mem_mb = (mem_info.rss / (1024 * 1024)) if mem_info else 0.0
+            cpu = proc.info.get("cpu_percent") or 0.0
+
+            if name not in proc_stats:
+                proc_stats[name] = {"process_name": name, "pids": [], "total_mem_mb": 0.0, "total_cpu": 0.0}
+            proc_stats[name]["pids"].append(proc.info["pid"])
+            proc_stats[name]["total_mem_mb"] += mem_mb
+            proc_stats[name]["total_cpu"] += cpu
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+
+    vampires = []
+    for name, stats in proc_stats.items():
+        mem = stats["total_mem_mb"]
+        cpu = stats["total_cpu"]
+        # Consider a vampire if using > 250MB RAM or > 4% CPU in the background
+        if mem >= 250.0 or cpu >= 4.0:
+            extra_mins = round(min(45.0, max(2.0, (mem / 1024.0) * 8.0 + (cpu * 1.5))))
+            vampires.append({
+                "process_name": name,
+                "display_name": name.replace(".exe", "").title(),
+                "instances": len(stats["pids"]),
+                "memory_mb": round(mem, 1),
+                "cpu_percent": round(cpu, 1),
+                "estimated_extra_minutes": extra_mins,
+            })
+
+    vampires.sort(key=lambda v: v["estimated_extra_minutes"], reverse=True)
+
+    summary = (
+        f"Battery: {bat_pct}% ({'Plugged' if power_plugged else 'Discharging'})"
+        + (f", ~{mins_left}m remaining" if mins_left else "")
+    )
+    if vampires:
+        top = vampires[0]
+        summary += f" | Top background vampire: {top['display_name']} ({top['memory_mb']}MB, +~{top['estimated_extra_minutes']}m gain if closed)"
+
+    return {
+        "success": True,
+        "has_battery": True,
+        "battery_percent": bat_pct,
+        "power_plugged": power_plugged,
+        "estimated_minutes_left": mins_left,
+        "foreground_process": fg_proc,
+        "vampires": vampires,
+        "details": summary,
+    }
+

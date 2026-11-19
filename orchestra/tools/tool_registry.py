@@ -296,7 +296,7 @@ def execute_system_control(target: str, value: Any = None, **kwargs: Any) -> Dic
     from .system_control import (
         set_volume, get_volume, set_brightness, get_brightness,
         lock_screen, take_screenshot, get_system_info, send_media_key,
-        clipboard_get, clipboard_set
+        clipboard_get, clipboard_set, get_battery_triage_analysis, graceful_close_application
     )
 
     tgt = (target or "").lower().strip()
@@ -362,6 +362,15 @@ def execute_system_control(target: str, value: Any = None, **kwargs: Any) -> Dic
         res = clipboard_get()
         return {"success": res.get("success", True), "tool": "system_control", "target": "clipboard", "content": res.get("content", ""), "details": res.get("details", "")}
 
+    elif tgt in ("battery_triage", "battery", "power_triage", "battery_status"):
+        res = get_battery_triage_analysis()
+        return {"success": res.get("success", True), "tool": "system_control", "target": "battery_triage", "data": res, "details": res.get("details", "Battery triage analysis completed.")}
+
+    elif tgt in ("graceful_close", "close_app", "close_window"):
+        app_target = str(val or kwargs.get("target_app") or kwargs.get("app") or "").strip()
+        res = graceful_close_application(app_target)
+        return {"success": res.get("success", False), "tool": "system_control", "target": "graceful_close", "data": res, "details": res.get("details", "Graceful close finished.")}
+
     return {"success": False, "error": f"Unsupported system_control target '{tgt}'."}
 
 
@@ -375,6 +384,22 @@ def execute_app_manager(
     app_clean = (app_name or "").lower().strip()
     if not app_clean:
         return {"success": False, "error": "No app name specified."}
+
+    # Handle graceful close action
+    if action == "close":
+        from .system_control import graceful_close_application
+        res = graceful_close_application(app_clean)
+        return {
+            "success": res.get("success", False),
+            "tool": "app_manager",
+            "app": app_clean,
+            "action": "close",
+            "details": res.get("details", f"Requested close for {app_clean}."),
+            "windows": res.get("windows", []),
+            "pids": res.get("pids", []),
+            "method": res.get("method"),
+            "error": res.get("error"),
+        }
 
     # Common Windows executable aliases
     APP_ALIASES = {

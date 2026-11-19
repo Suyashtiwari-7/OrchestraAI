@@ -72,6 +72,49 @@ class AmbientObserver:
         self._current_error_start_time: Optional[float] = None
         self._last_error_signature: Optional[str] = None
 
+        # Personalization & Habit Engine
+        self._process_focus_history: Dict[str, float] = {}  # proc_name: last_focused_time
+        self._rejected_suggestions: Dict[str, float] = {}   # target_or_action: rejected_time
+        self._protected_apps: set[str] = {"spotify.exe", "music.exe", "discord.exe"}
+        self._last_battery_nudge_time: float = 0.0
+        self.RECENCY_WINDOW: float = 900.0          # 15 minutes interaction velocity window
+        self.REJECTION_COOLDOWN: float = 14400.0    # 4 hours (One-Strike Backoff rule)
+        self.BATTERY_NUDGE_COOLDOWN: float = 600.0  # 10 minutes between battery triage nudges
+
+    def record_user_rejection(self, target_or_key: str):
+        """One-Strike Backoff: User rejected a suggestion; suppress it for the remainder of the session."""
+        clean = (target_or_key or "").strip().lower()
+        if clean:
+            self._rejected_suggestions[clean] = time.time()
+            logger.info(f"[AmbientObserver] One-Strike Backoff recorded for '{clean}'. Suppressed for 4h.")
+
+    def add_protected_app(self, app_name: str):
+        """User explicit directive: permanently protect app from resource triage."""
+        clean = (app_name or "").strip().lower()
+        if clean:
+            self._protected_apps.add(clean if clean.endswith(".exe") else f"{clean}.exe")
+
+    def remove_protected_app(self, app_name: str):
+        """Remove protection for an application."""
+        clean = (app_name or "").strip().lower()
+        self._protected_apps.discard(clean if clean.endswith(".exe") else f"{clean}.exe")
+
+    def handle_nudge_response(self, option_value: str) -> Dict[str, Any]:
+        """Process user interaction with a proactive suggestion."""
+        clean = (option_value or "").strip().lower()
+        if "dismiss" in clean or "keep" in clean or "ignore" in clean or "no" in clean:
+            target = clean.replace("dismiss_battery_", "").replace("dismiss_", "").strip()
+            self.record_user_rejection(target or clean)
+            return {"action": "dismissed", "target": target or clean}
+
+        if clean.startswith("close "):
+            target = clean[6:].strip()
+            from ..tools.system_control import graceful_close_application
+            res = graceful_close_application(target)
+            return {"action": "closed", "target": target, "result": res}
+
+        return {"action": "unknown", "value": clean}
+
     def start(self):
         """Start the background ambient observer thread."""
         import os
@@ -121,7 +164,10 @@ class AmbientObserver:
         if any(sk in low_title for sk in _SENSITIVE_KEYWORDS) or any(sk in proc for sk in _SENSITIVE_KEYWORDS):
             return None
 
-        # Track window dwelling time
+        # Track window dwelling time and interaction velocity
+        if proc:
+            self._process_focus_history[proc] = now
+
         if title != self._last_active_window:
             self._last_active_window = title
             self._window_start_time = now
@@ -133,6 +179,11 @@ class AmbientObserver:
             nudge = self._inspect_developer_workspace(title, proc, now)
             if nudge:
                 return nudge
+
+        # 3. Inspect Battery Triage & Background Vampire Processes (Battery <= 25%)
+        battery_nudge = self._inspect_battery_and_resources(title, proc, now)
+        if battery_nudge:
+            return battery_nudge
 
         return None
 
@@ -227,3 +278,99 @@ class AmbientObserver:
             pass
 
         return fallback_text, fallback_spoken
+
+    def _inspect_battery_and_resources(self, active_title: str, active_proc: str, now: float) -> Optional[Dict[str, Any]]:
+        """Evaluate laptop battery level & triage background resource vampires."""
+        # Battery nudge cooldown
+        if (now - self._last_battery_nudge_time) < self.BATTERY_NUDGE_COOLDOWN:
+            return None
+
+        # Build sets of recently active and rejected processes
+        recent_procs = {p for p, t in self._process_focus_history.items() if (now - t) < self.RECENCY_WINDOW}
+        rejected_keys = {k for k, t in self._rejected_suggestions.items() if (now - t) < self.REJECTION_COOLDOWN}
+
+        from ..tools.system_control import get_battery_triage_analysis
+        triage = get_battery_triage_analysis(
+            recency_threshold_seconds=self.RECENCY_WINDOW,
+            recent_processes=recent_procs,
+            protected_processes=self._protected_apps,
+        )
+
+        if not triage.get("success") or not triage.get("has_battery") or triage.get("power_plugged"):
+            return None
+
+        bat_pct = triage.get("battery_percent", 100)
+        # Only intervene if battery is <= 25%
+        if bat_pct > 25:
+            return None
+
+        mins_left = triage.get("estimated_minutes_left")
+        vampires = triage.get("vampires", [])
+
+        # Filter out any vampire that is in rejected_keys
+        eligible_vampires = [
+            v for v in vampires
+            if v["process_name"] not in rejected_keys
+            and v["display_name"].lower() not in rejected_keys
+            and f"close_{v['process_name']}" not in rejected_keys
+        ]
+
+        if not eligible_vampires:
+            return None
+
+        top = eligible_vampires[0]
+        proc_name = top["process_name"]
+        disp_name = top["display_name"]
+        mem_mb = top["memory_mb"]
+        extra_mins = top["estimated_extra_minutes"]
+
+        # Calculate how long it's been since this vampire was focused (if ever tracked)
+        last_focused = self._process_focus_history.get(proc_name)
+        idle_desc = f"hasn't been active in {round((now - last_focused) / 60)} minutes" if last_focused else "is idling silently in the background"
+
+        # Synthesize conversational proposal
+        active_app_name = "your current work"
+        if "visual studio code" in active_title.lower() or active_proc == "code.exe":
+            active_app_name = "VS Code"
+        elif "terminal" in active_title.lower() or active_proc in ("powershell.exe", "cmd.exe", "windowsterminal.exe"):
+            active_app_name = "your terminal"
+        elif active_title:
+            active_app_name = f"'{active_title[:28]}'"
+
+        body_text = (
+            f"Hey {self.user_name}, your laptop battery is down to {bat_pct}%"
+            + (f" (~{int(mins_left)}m left)" if mins_left else "")
+            + f". I noticed {disp_name} {idle_desc} ({int(mem_mb)}MB RAM). "
+            f"Want me to gracefully close it so you get ~{extra_mins} more minutes in {active_app_name}?"
+        )
+        spoken_text = (
+            f"Hey {self.user_name}, battery is at {bat_pct} percent. "
+            f"Want me to close idle {disp_name} to save about {extra_mins} minutes of battery?"
+        )
+
+        self._last_battery_nudge_time = now
+        self._last_nudge_time = now
+
+        nudge_payload = {
+            "sender": "DARKI Resource Triage",
+            "title": f"Battery Triage ({bat_pct}%)",
+            "body": body_text,
+            "spoken_text": spoken_text,
+            "urgency": 9 if bat_pct <= 10 else 7,
+            "tier": "VIP",
+            "process_target": proc_name,
+            "options": [
+                {"label": f"Close {disp_name} (+{extra_mins}m)", "value": f"close {proc_name}"},
+                {"label": "Keep it open", "value": f"dismiss_battery_{proc_name}"},
+            ],
+        }
+
+        logger.info(f"[AmbientObserver] Firing battery triage suggestion: {body_text}")
+        if self.on_nudge:
+            try:
+                self.on_nudge(nudge_payload)
+            except Exception as cb_err:
+                logger.debug(f"[AmbientObserver] on_nudge callback error: {cb_err}")
+
+        return nudge_payload
+
