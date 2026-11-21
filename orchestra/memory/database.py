@@ -61,6 +61,11 @@ _SCHEMA_STATEMENTS = (
     """CREATE TABLE IF NOT EXISTS app_state (
         key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
     )""",
+    """CREATE TABLE IF NOT EXISTS habit_rules (
+        key TEXT PRIMARY KEY, action TEXT NOT NULL, target TEXT NOT NULL,
+        preference TEXT NOT NULL, rejection_count INTEGER DEFAULT 1,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )""",
 )
 
 _SYNONYM_MAP = {
@@ -489,3 +494,36 @@ class MemoryDatabase:
                 conn.commit()
             except Exception as e:
                 logger.error(f"[!] Error purging old reminders: {e}")
+
+    def save_habit_rule(self, key: str, action: str, target: str, preference: str):
+        """Save or update persistent user habit rule (e.g. rejected suggestions, explicit protections)."""
+        clean_key = (key or "").strip().lower()
+        self._execute(
+            """INSERT INTO habit_rules (key, action, target, preference, updated_at)
+               VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+               ON CONFLICT(key) DO UPDATE SET
+                   action = excluded.action, target = excluded.target,
+                   preference = excluded.preference,
+                   rejection_count = habit_rules.rejection_count + 1,
+                   updated_at = CURRENT_TIMESTAMP""",
+            (clean_key, action, target.lower().strip(), preference),
+            f"save habit rule {clean_key}",
+        )
+
+    def get_habit_rules(self) -> Dict[str, Dict[str, Any]]:
+        """Fetch all persistent user habit rules."""
+        rows = self._fetch_all("SELECT * FROM habit_rules", err_label="load habit rules")
+        return {
+            r["key"]: {
+                "action": r["action"],
+                "target": r["target"],
+                "preference": r["preference"],
+                "rejection_count": r["rejection_count"],
+                "updated_at": r["updated_at"],
+            }
+            for r in rows
+        }
+
+    def remove_habit_rule(self, key: str):
+        """Remove a persistent habit rule."""
+        self._execute("DELETE FROM habit_rules WHERE key = ?", (key.strip().lower(),), f"remove habit rule {key}")

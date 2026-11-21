@@ -237,3 +237,79 @@ def test_tool_registry_app_manager_close_action():
         assert res["action"] == "close"
         assert res["app"] == "chrome"
         mock_close.assert_called_once_with("chrome")
+
+
+# ==============================================================================
+# 5. PERSISTENT SQLITE HABIT MEMORY TESTS
+# ==============================================================================
+
+def test_habit_rules_sqlite_persistence(tmp_path):
+    """Verify habit rules persist to SQLite and are restored on fresh AmbientObserver init."""
+    from orchestra.memory.database import MemoryDatabase
+    db = MemoryDatabase(db_path=tmp_path / "test_habits.db")
+
+    # Save rules
+    db.save_habit_rule("chrome.exe", action="suppress", target="chrome.exe", preference="rejected")
+    db.save_habit_rule("protect_blender", action="protect", target="blender.exe", preference="protected")
+
+    rules = db.get_habit_rules()
+    assert "chrome.exe" in rules
+    assert rules["chrome.exe"]["preference"] == "rejected"
+    assert "protect_blender" in rules
+    assert rules["protect_blender"]["preference"] == "protected"
+
+    # Initialize fresh AmbientObserver with this DB
+    obs = AmbientObserver(router=None, db=db)
+    assert "chrome.exe" in obs._rejected_suggestions
+    assert "blender.exe" in obs._protected_apps
+
+    # Test that record_user_rejection persists to DB
+    obs.record_user_rejection("edge.exe")
+    updated_rules = db.get_habit_rules()
+    assert "edge.exe" in updated_rules
+    assert updated_rules["edge.exe"]["preference"] == "rejected"
+
+
+# ==============================================================================
+# 6. DYNAMIC TOOL SYNTHESIS & START MENU INDEX TESTS
+# ==============================================================================
+
+def test_start_menu_shortcut_discovery(tmp_path):
+    """Verify find_start_menu_shortcut locates .lnk shortcuts across Programs directories."""
+    from orchestra.tools.system_executor import find_start_menu_shortcut
+    fake_prog = tmp_path / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+    fake_prog.mkdir(parents=True)
+    fake_lnk = fake_prog / "Obsidian.lnk"
+    fake_lnk.write_text("dummy lnk", encoding="utf-8")
+
+    with patch.dict("os.environ", {"ProgramData": str(tmp_path), "APPDATA": str(tmp_path)}):
+        found = find_start_menu_shortcut("obsidian")
+        assert found is not None
+        assert "Obsidian.lnk" in found
+
+
+def test_synthesize_and_register_dynamic_tool(tmp_path):
+    """Verify DARKI can dynamically synthesize a new Python tool and mount it live."""
+    from orchestra.tools.tool_registry import synthesize_and_register_tool, tool_registry
+
+    tool_code = """
+def calculate_fuel(distance_km: float, efficiency_kml: float = 15.0) -> dict:
+    liters = round(float(distance_km) / float(efficiency_kml), 2)
+    return {"success": True, "fuel_liters": liters, "details": f"Requires {liters} liters of fuel."}
+"""
+    with patch("orchestra.config.settings.project_root", tmp_path):
+        res = synthesize_and_register_tool(
+            name="fuel_calc",
+            description="Calculate fuel needed for travel distance",
+            python_handler_code=tool_code,
+            persist=False,
+        )
+        assert res["success"] is True
+        assert res["tool_name"] == "fuel_calc"
+
+        # Verify mounted in tool_registry
+        assert "fuel_calc" in tool_registry._tools
+        exec_res = tool_registry.execute("fuel_calc", distance_km=300, efficiency_kml=15)
+        assert exec_res["success"] is True
+        assert exec_res["fuel_liters"] == 20.0
+

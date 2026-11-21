@@ -18,7 +18,7 @@ _VALID_ACTIONS = {
     "open_browser", "play_media", "launch_app",
     "gui_type", "gui_hotkey", "gui_focus", "gui_uia_inspect", "gui_uia_click",
     "gui_vision_click", "gui_key", "gui_tab", "screen_glance",
-    "install_app", "search_app", "phone_call", "complete",
+    "install_app", "search_app", "phone_call", "synthesize_tool", "complete",
 }
 
 AGENTIC_SYSTEM_PROMPT = """You are DARKI, Suyash's hyper-intelligent autonomous AI desktop companion, executive strategist, and loyal friend.
@@ -354,6 +354,14 @@ class AgenticExecutor:
             from .system_control import get_screen_glance
             g = get_screen_glance()
             return f"Screen glance: Active window is '{g.get('window', {}).get('window_title', 'Unknown')}'. Screenshot captured at {g.get('screenshot_path')}."
+        if action == "synthesize_tool":
+            from .tool_registry import synthesize_and_register_tool
+            res = synthesize_and_register_tool(
+                name=target,
+                description=str(extra_data.get("description", "")) if extra_data else "",
+                python_handler_code=file_content or "",
+            )
+            return res.get("details", f"Synthesized tool {target}") if res.get("success") else f"Synthesis failed: {res.get('error')}"
         return f"Unsupported action type: {action}"
 
     def _generate_force_summary(self, goal: str, history: List[Dict[str, Any]]) -> str:

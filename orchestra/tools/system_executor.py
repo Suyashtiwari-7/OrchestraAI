@@ -143,11 +143,42 @@ def _find_in_dir(base_dir: Path, exe_lower: str, depth: int = 3) -> Optional[str
     return None
 
 
+def find_start_menu_shortcut(app_name: str) -> Optional[str]:
+    """Scan Windows Start Menu Programs directories for application .lnk shortcuts."""
+    clean_target = (app_name or "").strip().lower().replace(".exe", "")
+    if not clean_target:
+        return None
+
+    roots = [
+        Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+    ]
+    if appdata := os.environ.get("APPDATA"):
+        roots.append(Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs")
+
+    for root in roots:
+        if not root.exists():
+            continue
+        try:
+            for p in root.rglob("*.lnk"):
+                stem = p.stem.lower()
+                if stem == clean_target or clean_target in stem or stem in clean_target:
+                    return str(p)
+        except Exception:
+            continue
+    return None
+
+
 def find_windows_executable(app_name: str) -> Optional[str]:
     exe_name = app_name if "." in app_name else f"{app_name}.exe"
     exe_lower = exe_name.lower()
+    clean_stem = app_name.lower().replace(".exe", "").strip()
+
     if resolved := (shutil.which(exe_name) or _reg_app_path(exe_name)):
         return resolved
+
+    # Check Windows Start Menu Shortcuts (.lnk) dynamically
+    if lnk := find_start_menu_shortcut(clean_stem):
+        return lnk
 
     pf, pf86, lad_env = os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), os.environ.get("LocalAppData")
     candidates = [

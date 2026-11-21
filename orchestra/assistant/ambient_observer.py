@@ -9,6 +9,7 @@ Periodically and unobtrusively monitors active desktop context in the background
 - Features adaptive sampling, hash deduplication, and a strict 5-minute cooldown to prevent notification fatigue.
 """
 
+import os
 import re
 import time
 import hashlib
@@ -56,10 +57,18 @@ class AmbientObserver:
         router: Optional[ModelRouter] = None,
         on_nudge: Optional[Callable[[Dict[str, Any]], None]] = None,
         user_name: str = "Suyash",
+        db: Optional[Any] = None,
     ):
         self.router = router
         self.on_nudge = on_nudge
         self.user_name = user_name
+        self.db = db
+        if self.db is None and not os.environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                from ..memory.database import MemoryDatabase
+                self.db = MemoryDatabase()
+            except Exception:
+                self.db = None
 
         self._running = False
         self._thread: Optional[threading.Thread] = None
@@ -81,23 +90,57 @@ class AmbientObserver:
         self.REJECTION_COOLDOWN: float = 14400.0    # 4 hours (One-Strike Backoff rule)
         self.BATTERY_NUDGE_COOLDOWN: float = 600.0  # 10 minutes between battery triage nudges
 
+        # Load persisted habit rules from SQLite (survives PC restarts)
+        if self.db:
+            try:
+                persisted_rules = self.db.get_habit_rules()
+                for key, rule in persisted_rules.items():
+                    pref = rule.get("preference")
+                    tgt = rule.get("target")
+                    if pref == "rejected":
+                        self._rejected_suggestions[key] = time.time()
+                        if tgt:
+                            self._rejected_suggestions[tgt] = time.time()
+                    elif pref == "protected" and tgt:
+                        self._protected_apps.add(tgt)
+                logger.info(f"[AmbientObserver] Loaded {len(persisted_rules)} persistent habit rules from SQLite.")
+            except Exception as e:
+                logger.debug(f"[AmbientObserver] Error loading habit rules: {e}")
+
     def record_user_rejection(self, target_or_key: str):
-        """One-Strike Backoff: User rejected a suggestion; suppress it for the remainder of the session."""
+        """One-Strike Backoff: User rejected a suggestion; suppress it and persist across restarts."""
         clean = (target_or_key or "").strip().lower()
         if clean:
             self._rejected_suggestions[clean] = time.time()
-            logger.info(f"[AmbientObserver] One-Strike Backoff recorded for '{clean}'. Suppressed for 4h.")
+            if self.db:
+                try:
+                    self.db.save_habit_rule(clean, action="suppress", target=clean, preference="rejected")
+                except Exception as e:
+                    logger.debug(f"[AmbientObserver] DB save habit rule failed: {e}")
+            logger.info(f"[AmbientObserver] One-Strike Backoff recorded for '{clean}'. Persisted to SQLite.")
 
     def add_protected_app(self, app_name: str):
-        """User explicit directive: permanently protect app from resource triage."""
+        """User explicit directive: permanently protect app from resource triage and persist."""
         clean = (app_name or "").strip().lower()
         if clean:
-            self._protected_apps.add(clean if clean.endswith(".exe") else f"{clean}.exe")
+            target_exe = clean if clean.endswith(".exe") else f"{clean}.exe"
+            self._protected_apps.add(target_exe)
+            if self.db:
+                try:
+                    self.db.save_habit_rule(f"protect_{clean}", action="protect", target=target_exe, preference="protected")
+                except Exception as e:
+                    logger.debug(f"[AmbientObserver] DB save protected app failed: {e}")
 
     def remove_protected_app(self, app_name: str):
-        """Remove protection for an application."""
+        """Remove protection for an application and delete from persistent storage."""
         clean = (app_name or "").strip().lower()
-        self._protected_apps.discard(clean if clean.endswith(".exe") else f"{clean}.exe")
+        target_exe = clean if clean.endswith(".exe") else f"{clean}.exe"
+        self._protected_apps.discard(target_exe)
+        if self.db:
+            try:
+                self.db.remove_habit_rule(f"protect_{clean}")
+            except Exception as e:
+                logger.debug(f"[AmbientObserver] DB remove protected app failed: {e}")
 
     def handle_nudge_response(self, option_value: str) -> Dict[str, Any]:
         """Process user interaction with a proactive suggestion."""

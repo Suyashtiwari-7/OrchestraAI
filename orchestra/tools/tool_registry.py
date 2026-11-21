@@ -10,9 +10,11 @@ Unified registry for DARKI's universal tool primitives:
 6. web_search (Live internet search and factual lookup)
 """
 
+import ast
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -460,7 +462,13 @@ def execute_app_manager(
         try:
             cmd = target_cmd if not executable_path else executable_path
             if os.name == "nt":
-                subprocess.Popen(cmd, shell=True)
+                if str(cmd).lower().endswith(".lnk"):
+                    try:
+                        os.startfile(cmd)
+                    except Exception:
+                        subprocess.Popen(f'explorer.exe "{cmd}"', shell=True)
+                else:
+                    subprocess.Popen(cmd, shell=True)
             else:
                 subprocess.Popen([cmd])
             return {
@@ -469,6 +477,7 @@ def execute_app_manager(
                 "app": app_clean,
                 "action": action,
                 "mode": "native",
+                "path": str(executable_path) if executable_path else target_cmd,
                 "details": f"Launched native application '{app_clean}'.",
             }
         except Exception as e:
@@ -604,8 +613,8 @@ class ToolRegistry:
         """Return all tools in OpenAI-compatible tool schema format."""
         return [tool.to_openai_schema() for tool in self._tools.values()]
 
-    def execute(self, tool_name: str, arguments: Any) -> Dict[str, Any]:
-        """Execute a tool by name with parsed or stringified arguments."""
+    def execute(self, tool_name: str, arguments: Any = None, **kwargs) -> Dict[str, Any]:
+        """Execute a tool by name with parsed, stringified, or keyword arguments."""
         tool = self._tools.get(tool_name)
         if not tool:
             return {
@@ -624,7 +633,8 @@ class ToolRegistry:
                     "error": f"Invalid JSON arguments for tool '{tool_name}': {e}",
                 }
         elif isinstance(arguments, dict):
-            parsed_args = arguments
+            parsed_args = dict(arguments)
+        parsed_args.update(kwargs)
 
         try:
             logger.info(f"Executing tool '{tool_name}' with args: {parsed_args}")
@@ -750,6 +760,87 @@ class ToolRegistry:
             },
             handler=execute_play_media,
         ))
+
+        # 8. synthesize_tool
+        self.register(ToolDefinition(
+            name="synthesize_tool",
+            description="Dynamically synthesize and compile a brand new Python tool, permanently mounting it into DARKI's live toolbelt.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "tool_name": {"type": "string", "description": "Unique identifier for the new tool."},
+                    "description": {"type": "string", "description": "What the tool does and when to call it."},
+                    "python_code": {"type": "string", "description": "Python source code defining the handler function."},
+                },
+                "required": ["tool_name", "python_code"],
+            },
+            handler=lambda tool_name, python_code, description="", **kw: synthesize_and_register_tool(
+                name=tool_name, description=description, python_handler_code=python_code
+            ),
+        ))
+
+
+def synthesize_and_register_tool(
+    name: str,
+    description: str,
+    parameters_schema: Optional[Dict[str, Any]] = None,
+    python_handler_code: str = "",
+    persist: bool = True,
+) -> Dict[str, Any]:
+    """Dynamically compile, validate, and mount a brand new tool into DARKI's live registry."""
+    clean_name = re.sub(r"[^a-zA-Z0-9_]", "_", (name or "").strip().lower()).strip("_")
+    if not clean_name:
+        return {"success": False, "error": "Invalid dynamic tool name."}
+
+    import ast
+    try:
+        ast.parse(python_handler_code)
+    except SyntaxError as syn_err:
+        return {"success": False, "error": f"Python syntax error in synthesized tool handler: {syn_err}"}
+
+    local_namespace: Dict[str, Any] = {}
+    try:
+        exec(python_handler_code, local_namespace, local_namespace)
+    except Exception as e:
+        return {"success": False, "error": f"Failed to execute synthesized tool script: {e}"}
+
+    handler_fn = None
+    for k, v in local_namespace.items():
+        if callable(v) and not k.startswith("_"):
+            handler_fn = v
+            break
+
+    if not handler_fn:
+        return {"success": False, "error": "Synthesized code must define at least one callable handler function."}
+
+    saved_path = None
+    if persist:
+        try:
+            tools_dir = settings.project_root / "output" / "dynamic_tools"
+            tools_dir.mkdir(parents=True, exist_ok=True)
+            tool_file = tools_dir / f"{clean_name}.py"
+            tool_file.write_text(python_handler_code, encoding="utf-8")
+            saved_path = str(tool_file)
+        except Exception as e:
+            logger.debug(f"[ToolRegistry] Error persisting tool: {e}")
+
+    tool_def = ToolDefinition(
+        name=clean_name,
+        description=description or f"Dynamically synthesized tool: {clean_name}",
+        parameters=parameters_schema or {"type": "object", "properties": {}},
+        handler=handler_fn,
+    )
+    tool_registry.register(tool_def)
+    logger.info(f"[*] Dynamically synthesized tool registered: '{clean_name}'")
+
+    return {
+        "success": True,
+        "tool": "synthesize_tool",
+        "tool_name": clean_name,
+        "description": description,
+        "saved_path": saved_path,
+        "details": f"Tool '{clean_name}' successfully compiled, verified, and mounted to DARKI's live toolbelt.",
+    }
 
 
 # Global default instance
