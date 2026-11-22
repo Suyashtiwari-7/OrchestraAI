@@ -23,6 +23,7 @@ from PyQt6.QtGui import (
     QColor,
     QCursor,
     QFont,
+    QFontMetrics,
     QGuiApplication,
     QImage,
     QPainter,
@@ -40,6 +41,7 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSizeGrip,
     QVBoxLayout,
     QWidget,
@@ -285,6 +287,7 @@ class ToolExecutionCard(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self._raw_text = raw_text
         self._is_expanded = False
+        self._full_summary = "System Action Completed"
         self._setup_ui()
 
     def _setup_ui(self):
@@ -297,13 +300,14 @@ class ToolExecutionCard(QWidget):
         self.pill.fill_color = QColor(14, 18, 28, 235)
         self.pill.border_color = QColor(56, 189, 248, 80)
         pl = QHBoxLayout(self.pill)
-        pl.setContentsMargins(10, 6, 10, 6)
-        pl.setSpacing(8)
+        pl.setContentsMargins(8, 5, 8, 5)
+        pl.setSpacing(6)
 
         # Status icon
         icon_lbl = QLabel("⚡")
         icon_lbl.setFont(spatial_font(10, QFont.Weight.Bold))
         icon_lbl.setStyleSheet("color: #38BDF8; background: transparent;")
+        icon_lbl.setFixedWidth(16)
         pl.addWidget(icon_lbl)
 
         # Title summary
@@ -319,21 +323,26 @@ class ToolExecutionCard(QWidget):
         elif "Executed Successfully" in self._raw_text:
             summary = "System Command Executed"
 
+        self._full_summary = summary
         self.title_lbl = QLabel(summary)
         self.title_lbl.setFont(spatial_font(9, QFont.Weight.Medium))
         self.title_lbl.setStyleSheet("color: #F1F5F9; background: transparent;")
+        self.title_lbl.setMinimumWidth(0)
+        self.title_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         pl.addWidget(self.title_lbl, 1)
 
         # Latency badge
         lat_lbl = QLabel("✓ 120ms")
         lat_lbl.setFont(spatial_font(8, QFont.Weight.Bold))
-        lat_lbl.setStyleSheet("color: #10B981; background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 4px; padding: 2px 6px;")
+        lat_lbl.setStyleSheet("color: #10B981; background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 4px; padding: 2px 5px;")
+        lat_lbl.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         pl.addWidget(lat_lbl)
 
         # Toggle button
         self.toggle_btn = QPushButton("▾ Details")
         self.toggle_btn.setFont(spatial_font(8, QFont.Weight.Bold))
-        self.toggle_btn.setMinimumWidth(66)
+        self.toggle_btn.setFixedHeight(22)
+        self.toggle_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.toggle_btn.setStyleSheet("""
             QPushButton {
@@ -341,7 +350,7 @@ class ToolExecutionCard(QWidget):
                 border: 1px solid rgba(255, 255, 255, 0.12);
                 border-radius: 4px;
                 color: #94A3B8;
-                padding: 2px 8px;
+                padding: 1px 6px;
             }
             QPushButton:hover {
                 background: rgba(255, 255, 255, 0.14);
@@ -351,6 +360,13 @@ class ToolExecutionCard(QWidget):
         self.toggle_btn.clicked.connect(self._toggle_expand)
         pl.addWidget(self.toggle_btn)
         layout.addWidget(self.pill)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "title_lbl") and hasattr(self, "_full_summary"):
+            fm = QFontMetrics(self.title_lbl.font())
+            avail_w = max(20, self.title_lbl.width() - 4)
+            self.title_lbl.setText(fm.elidedText(self._full_summary, Qt.TextElideMode.ElideRight, avail_w))
 
         # 2. Collapsible Details Container
         self.details_box = QWidget(self)
@@ -798,7 +814,7 @@ class ChatBubblePopup(QWidget):
         self.scroll_container = QWidget()
         self.scroll_container.setStyleSheet("background: transparent;")
         self.scroll_layout = QVBoxLayout(self.scroll_container)
-        self.scroll_layout.setContentsMargins(0, 14, 2, 8)
+        self.scroll_layout.setContentsMargins(2, 10, 12, 8)
         self.scroll_layout.setSpacing(10)
         self.scroll_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.scroll_area.setWidget(self.scroll_container)
@@ -1346,21 +1362,22 @@ class ChatBubblePopup(QWidget):
             bubble.border_color = QColor(255, 255, 255, 24)
 
             bl = QVBoxLayout(bubble)
-            bl.setContentsMargins(14, 9, 14, 9)
-            bl.setSpacing(5)
+            bl.setContentsMargins(12, 8, 12, 8)
+            bl.setSpacing(4)
 
             # Top metadata header: YOU pill + timestamp
             u_head = QHBoxLayout()
             u_head.setContentsMargins(0, 0, 0, 0)
+            u_head.setSpacing(6)
             u_tag = QLabel("YOU")
             u_tag.setFont(spatial_font(7.5, QFont.Weight.Bold))
             u_tag.setStyleSheet("color: #94A3B8; background: rgba(255,255,255,0.06); border-radius: 3px; padding: 1px 5px;")
             u_head.addWidget(u_tag)
-            u_head.addStretch(1)
             time_lbl = QLabel(timestamp)
             time_lbl.setFont(spatial_font(8))
             time_lbl.setStyleSheet("color: #64748B; background: transparent;")
             u_head.addWidget(time_lbl)
+            u_head.addStretch(1)
             bl.addLayout(u_head)
 
             raw_text = str(msg.get("text", ""))
@@ -1371,8 +1388,15 @@ class ChatBubblePopup(QWidget):
             txt.setFont(spatial_font(10, QFont.Weight.Medium))
             txt.setText(format_markdown_html(raw_text))
             txt.setStyleSheet("background: transparent; color: #F4F4F6; line-height: 1.45;")
+            txt.setMinimumWidth(0)
             bl.addWidget(txt)
-            row.addWidget(bubble, 1)
+
+            user_max_w = max(140, int(max_bubble_w * 0.82))
+            bubble.setMaximumWidth(user_max_w)
+            bubble.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+
+            row.addStretch(1)
+            row.addWidget(bubble, 0, Qt.AlignmentFlag.AlignRight)
         else:
             bubble = SpatialGlassFrame(radius=12.0, parent=self)
             bubble.setObjectName("BotBubble")
@@ -1433,6 +1457,7 @@ class ChatBubblePopup(QWidget):
                 txt.setFont(spatial_font(10))
                 txt.setText(format_markdown_html(raw_text))
                 txt.setStyleSheet(f"background: transparent; color: {txt_color}; line-height: 1.5;")
+                txt.setMinimumWidth(0)
                 bl.addWidget(txt)
 
             # Bottom action bar: Copy & Speak
@@ -1463,7 +1488,12 @@ class ChatBubblePopup(QWidget):
             b_foot.addStretch(1)
             bl.addLayout(b_foot)
 
-            row.addWidget(bubble, 1)
+            bubble.setMaximumWidth(max_bubble_w)
+            bubble.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+            row.addWidget(bubble, 0, Qt.AlignmentFlag.AlignLeft)
+            row.addStretch(1)
+
+        return row
 
         return row
 
@@ -1490,7 +1520,10 @@ class ChatBubblePopup(QWidget):
             return
 
         pal = self._palette()
-        max_bubble_w = max(230, int((self.width() - 50) * 0.78))
+        viewport_w = self.scroll_area.viewport().width() if hasattr(self, "scroll_area") and self.scroll_area else self.width() - 40
+        if viewport_w <= 20:
+            viewport_w = self.width() - 40
+        max_bubble_w = max(180, viewport_w - 52)
         bot_pix = self._resolve_avatar_pixmap(24)
         for msg in self.chat_history:
             self.scroll_layout.addLayout(self._build_message_row(msg, max_bubble_w, bot_pix, pal))
@@ -1585,6 +1618,32 @@ class ChatBubblePopup(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._refit_chat_bubbles()
+
+    def _refit_chat_bubbles(self):
+        if not hasattr(self, "scroll_area") or not self.scroll_area or not hasattr(self, "scroll_layout"):
+            return
+        viewport_w = self.scroll_area.viewport().width()
+        if viewport_w <= 20:
+            viewport_w = self.width() - 40
+        max_bot_w = max(180, viewport_w - 52)
+        max_user_w = max(140, int(max_bot_w * 0.82))
+
+        for i in range(self.scroll_layout.count()):
+            item = self.scroll_layout.itemAt(i)
+            if not item:
+                continue
+            row_layout = item.layout()
+            if not row_layout:
+                continue
+            for j in range(row_layout.count()):
+                w = row_layout.itemAt(j).widget()
+                if isinstance(w, SpatialGlassFrame):
+                    if w.objectName() == "UserBubble":
+                        w.setMaximumWidth(max_user_w)
+                    elif w.objectName() == "BotBubble":
+                        w.setMaximumWidth(max_bot_w)
+                    w.updateGeometry()
 
     def hideEvent(self, event):
         self._outside_watch_timer.stop()
