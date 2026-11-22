@@ -156,13 +156,16 @@ def find_start_menu_shortcut(app_name: str) -> Optional[str]:
         roots.append(Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs")
 
     for root in roots:
-        if not root.exists():
-            continue
         try:
+            if not root.exists():
+                continue
             for p in root.rglob("*.lnk"):
-                stem = p.stem.lower()
-                if stem == clean_target or clean_target in stem or stem in clean_target:
-                    return str(p)
+                try:
+                    stem = p.stem.lower()
+                    if stem == clean_target or clean_target in stem or stem in clean_target:
+                        return str(p)
+                except Exception:
+                    continue
         except Exception:
             continue
     return None

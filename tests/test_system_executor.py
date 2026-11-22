@@ -25,7 +25,6 @@ class TestSystemExecutor:
         )
         
         result = execute_system_command(response_content)
-        
         assert result["success"] is True
         assert result["action"] == "open_browser"
         assert result["target_url"] == "https://web.whatsapp.com"
@@ -44,7 +43,6 @@ class TestSystemExecutor:
         )
         
         result = execute_system_command(response_content)
-        
         assert result["success"] is True
         assert result["browser"] == "default"
         mock_web_open.assert_called_once_with("https://youtube.com")
@@ -60,7 +58,6 @@ class TestSystemExecutor:
         )
         
         result = execute_system_command(response_content)
-        
         assert result["success"] is True
         assert result["action"] == "launch_app"
         assert result["target_app"] == "notepad"
@@ -77,7 +74,6 @@ class TestSystemExecutor:
         )
         
         result = execute_system_command(response_content)
-        
         assert result["success"] is True
         assert result["target_app"] == "malicious_app"
         mock_popen.assert_any_call(["malicious_app"], shell=True)

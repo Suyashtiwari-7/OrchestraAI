@@ -18,15 +18,18 @@ import time
 from typing import Any, Dict, Optional
 import requests
 
-from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, Qt, QTimer, QEvent, QRectF, pyqtSignal
+from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, Qt, QTimer, QEvent, QRectF, QPointF, pyqtSignal
 from PyQt6.QtGui import (
     QColor,
     QCursor,
     QFont,
     QGuiApplication,
     QImage,
+    QPainter,
     QPainterPath,
+    QPen,
     QPixmap,
+    QRadialGradient,
     QRegion,
 )
 from PyQt6.QtWidgets import (
@@ -403,9 +406,9 @@ class ChatBubblePopup(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setStyleSheet("background: transparent;")
-        self.resize(560, 360)
-        self.setMinimumSize(480, 220)
-        self.setMaximumSize(720, 980)
+        self.resize(700, 520)
+        self.setMinimumSize(540, 420)
+        self.setMaximumSize(1600, 1100)
 
         self.chat_history: list = []
         self._closed: bool = False
@@ -508,7 +511,7 @@ class ChatBubblePopup(QWidget):
         self.status_pill = QLabel("READY", self)
         self.status_pill.setVisible(False)
         self.expand_btn = self._make_amber_gem_btn("⤢", "Expand Workspace (Alt+C)", slot=self._on_expand_clicked)
-        self.expand_btn.setVisible(False)
+        self.expand_btn.setVisible(True)
 
         # 1. Left: Pure Minimalist DARKI Wordmark
         self.title_label = QLabel("DARKI")
@@ -521,7 +524,7 @@ class ChatBubblePopup(QWidget):
 
         header.addStretch(1)
 
-        # 2. Right: ALT + SPACE, Settings (⚙), Close/Hide (⏻)
+        # 2. Right: ALT + SPACE, Expand (⤢), Settings (⚙), Close/Hide (⏻)
         btn_row = QHBoxLayout()
         btn_row.setContentsMargins(0, 0, 0, 0)
         btn_row.setSpacing(8)
@@ -529,6 +532,7 @@ class ChatBubblePopup(QWidget):
         self.hotkey_badge = SpatialKeycapBadge("ALT + SPACE", accent_hex="#FFFFFF", parent=self)
         self.hotkey_badge.setToolTip("Global Summon Hotkey (Alt+Space)")
         btn_row.addWidget(self.hotkey_badge)
+        btn_row.addWidget(self.expand_btn)
 
         self.settings_btn = self._make_amber_gem_btn("⚙", "Studio & Settings Console", slot=self.settings_requested.emit)
         self.power_btn = self._make_amber_gem_btn("⏻", "Power Off / Close", slot=self._on_power_off)
@@ -553,10 +557,10 @@ class ChatBubblePopup(QWidget):
         layout.setSpacing(14)
         layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        # 1. 140px Living Organic Wave Blob Mascot Centerpiece
+        # 1. 110px Living Organic Wave Blob Mascot Centerpiece
         lens_container = QHBoxLayout()
         lens_container.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.hero_lens = SpatialOrganicWaveHero(size=140, accent_hex=SPATIAL_PALETTE["accent"], parent=hero)
+        self.hero_lens = SpatialOrganicWaveHero(size=110, accent_hex=SPATIAL_PALETTE["accent"], parent=hero)
         self.hero_lens.setToolTip("Living Mascot Core • Click to Speak (Alt+S)")
         self.hero_lens.clicked.connect(self.trigger_voice.emit)
         lens_container.addWidget(self.hero_lens)
@@ -605,9 +609,6 @@ class ChatBubblePopup(QWidget):
         r2.addWidget(self.card_system)
         r2.addWidget(self.card_memory)
         bento.addLayout(r2)
-
-        layout.addLayout(bento)
-        return hero
 
         layout.addLayout(bento)
         return hero
@@ -1594,34 +1595,71 @@ class ChatBubblePopup(QWidget):
 
     def _hit_edge(self, pos) -> Optional[str]:
         rect = self.rect()
-        on_right, on_bottom = pos.x() >= rect.width() - 16, pos.y() >= rect.height() - 16
-        if on_right and on_bottom:
-            return "both"
+        margin = 12
+        x, y = pos.x(), pos.y()
+        w, h = rect.width(), rect.height()
+
+        on_left = x <= margin
+        on_right = x >= w - margin
+        on_top = y <= margin
+        on_bottom = y >= h - margin
+
+        if on_top and on_left:
+            return "top-left"
+        if on_top and on_right:
+            return "top-right"
+        if on_bottom and on_left:
+            return "bottom-left"
+        if on_bottom and on_right:
+            return "bottom-right"
+        if on_left:
+            return "left"
         if on_right:
             return "right"
+        if on_top:
+            return "top"
         if on_bottom:
             return "bottom"
         return None
 
     def eventFilter(self, obj, event):
         if obj == self.card:
+            edge_map = {
+                "left": Qt.Edge.LeftEdge,
+                "right": Qt.Edge.RightEdge,
+                "top": Qt.Edge.TopEdge,
+                "bottom": Qt.Edge.BottomEdge,
+                "top-left": Qt.Edge.TopEdge | Qt.Edge.LeftEdge,
+                "top-right": Qt.Edge.TopEdge | Qt.Edge.RightEdge,
+                "bottom-left": Qt.Edge.BottomEdge | Qt.Edge.LeftEdge,
+                "bottom-right": Qt.Edge.BottomEdge | Qt.Edge.RightEdge,
+                "both": Qt.Edge.RightEdge | Qt.Edge.BottomEdge,
+            }
+            cursors = {
+                "left": Qt.CursorShape.SizeHorCursor,
+                "right": Qt.CursorShape.SizeHorCursor,
+                "top": Qt.CursorShape.SizeVerCursor,
+                "bottom": Qt.CursorShape.SizeVerCursor,
+                "top-left": Qt.CursorShape.SizeFDiagCursor,
+                "bottom-right": Qt.CursorShape.SizeFDiagCursor,
+                "top-right": Qt.CursorShape.SizeBDiagCursor,
+                "bottom-left": Qt.CursorShape.SizeBDiagCursor,
+                "both": Qt.CursorShape.SizeFDiagCursor,
+            }
+
             if event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
                 gpt = event.globalPosition().toPoint()
                 self._drag_pos = self._start_pos = gpt
                 self._start_geometry = self.geometry()
                 pos = self.mapFromGlobal(gpt)
                 edge = self._hit_edge(pos)
-                edge_map = {
-                    "both": Qt.Edge.RightEdge | Qt.Edge.BottomEdge,
-                    "right": Qt.Edge.RightEdge,
-                    "bottom": Qt.Edge.BottomEdge,
-                }
-                if edge:
+
+                if edge and edge in edge_map:
                     if self._try_system_op("startSystemResize", edge_map[edge]):
                         return True
                     self._resize_direction = edge
                     return True
-                if pos.y() <= 48:
+                if pos.y() <= 48 and not edge:
                     if self._try_system_op("startSystemMove", None):
                         return True
                     self._resize_direction = "move"
@@ -1631,16 +1669,38 @@ class ChatBubblePopup(QWidget):
             elif event.type() == QEvent.Type.MouseMove:
                 gpt = event.globalPosition().toPoint()
                 if not (event.buttons() & Qt.MouseButton.LeftButton):
-                    cursors = {"both": Qt.CursorShape.SizeFDiagCursor, "right": Qt.CursorShape.SizeHorCursor, "bottom": Qt.CursorShape.SizeVerCursor}
-                    self.card.setCursor(cursors.get(self._hit_edge(self.mapFromGlobal(gpt)), Qt.CursorShape.ArrowCursor))
+                    edge = self._hit_edge(self.mapFromGlobal(gpt))
+                    self.card.setCursor(cursors.get(edge, Qt.CursorShape.ArrowCursor))
                 elif rdir := getattr(self, "_resize_direction", None):
                     if rdir == "move":
                         self.move(self.pos() + (gpt - self._drag_pos))
                         self._drag_pos = gpt
                     else:
                         delta = gpt - self._start_pos
-                        new_w = max(self.minimumWidth(), self._start_geometry.width() + (delta.x() if rdir in ("right", "both") else 0))
-                        new_h = max(self.minimumHeight(), self._start_geometry.height() + (delta.y() if rdir in ("bottom", "both") else 0))
-                        self.setGeometry(self._start_geometry.x(), self._start_geometry.y(), new_w, new_h)
+                        geo = self._start_geometry
+                        min_w = self.minimumWidth()
+                        min_h = self.minimumHeight()
+                        max_w = self.maximumWidth()
+                        max_h = self.maximumHeight()
+
+                        x1 = geo.x()
+                        y1 = geo.y()
+                        x2 = geo.x() + geo.width()
+                        y2 = geo.y() + geo.height()
+
+                        if "left" in rdir:
+                            target_x1 = geo.x() + delta.x()
+                            x1 = min(x2 - min_w, max(x2 - max_w, target_x1))
+                        if "right" in rdir or rdir == "both":
+                            target_x2 = geo.x() + geo.width() + delta.x()
+                            x2 = max(x1 + min_w, min(x1 + max_w, target_x2))
+                        if "top" in rdir:
+                            target_y1 = geo.y() + delta.y()
+                            y1 = min(y2 - min_h, max(y2 - max_h, target_y1))
+                        if "bottom" in rdir or rdir == "both":
+                            target_y2 = geo.y() + geo.height() + delta.y()
+                            y2 = max(y1 + min_h, min(y1 + max_h, target_y2))
+
+                        self.setGeometry(x1, y1, max(min_w, x2 - x1), max(min_h, y2 - y1))
                     return True
         return super().eventFilter(obj, event)
