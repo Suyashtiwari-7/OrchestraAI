@@ -406,9 +406,9 @@ class ChatBubblePopup(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setStyleSheet("background: transparent;")
-        self.resize(700, 520)
-        self.setMinimumSize(540, 420)
-        self.setMaximumSize(1600, 1100)
+        self.resize(500, 360)
+        self.setMinimumSize(340, 220)
+        self.setMaximumSize(1200, 900)
 
         self.chat_history: list = []
         self._closed: bool = False
@@ -560,7 +560,7 @@ class ChatBubblePopup(QWidget):
         # 1. 110px Living Organic Wave Blob Mascot Centerpiece
         lens_container = QHBoxLayout()
         lens_container.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.hero_lens = SpatialOrganicWaveHero(size=110, accent_hex=SPATIAL_PALETTE["accent"], parent=hero)
+        self.hero_lens = SpatialOrganicWaveHero(size=76, accent_hex=SPATIAL_PALETTE["accent"], parent=hero)
         self.hero_lens.setToolTip("Living Mascot Core • Click to Speak (Alt+S)")
         self.hero_lens.clicked.connect(self.trigger_voice.emit)
         lens_container.addWidget(self.hero_lens)
@@ -1175,7 +1175,16 @@ class ChatBubblePopup(QWidget):
             self.send_message.emit(text)
 
     def _on_power_off(self):
+        self.setVisible(False)
+        self.hide()
         if app := QApplication.instance():
+            for w in app.topLevelWidgets():
+                try:
+                    w.setVisible(False)
+                    w.hide()
+                except Exception:
+                    pass
+            app.processEvents()
             app.quit()
         os._exit(0)
 

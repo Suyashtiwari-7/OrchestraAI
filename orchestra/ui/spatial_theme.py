@@ -423,7 +423,7 @@ class SpatialChamferedCard(QPushButton):
         self._accent = QColor(accent_hex)
         self.prompt = prompt or f"{title}: {subtitle}"
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedHeight(58)
+        self.setFixedHeight(46)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setToolTip(self.prompt)
 
